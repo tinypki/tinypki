@@ -40,11 +40,11 @@ At the end you'll have:
 
 ## 2. DNS records
 
-Add one record to the zone `example.com`, with the public address of your server:
+Add one record to the zone `example.com`:
 
 | Name | Type | Value |
 |---|---|---|
-| `*.gw` | `A` | `203.0.113.10` |
+| `*.gw` | `A` | (public IP address where TinyPKI listens) |
 
 It covers the portal and every service that you'll ever publish. At OVH, it's under Web Cloud → Domain names → `example.com` → DNS zone
 → Add an entry. (For IPv6, see [IPv6](setup-guide.md#ipv6) before you add an `AAAA` record.)
