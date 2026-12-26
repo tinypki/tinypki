@@ -196,6 +196,34 @@ If a service signs users in with these headers:
 * Somebody who is named directly, and isn't in any of the service's groups, has no `Remote-Groups`. If the service decides
   about permissions by group, give access to groups only: some take a missing header for "everything is allowed".
 
+## Who did what
+
+The gateway logs every request to a service, also the refused ones, as one JSON object per line:
+```
+docker compose logs --no-log-prefix gateway | grep http.log.access
+```
+
+| Field | |
+|---|---|
+| `ts`, `request.host`, `request.method`, `request.uri`, `status` | when, which service, what, and how it ended |
+| `request.client_ip` | the address |
+| `request.tls.client_serial`, `client_fingerprint` | the certificate's serial number and SHA-256 fingerprint. Search for them on the page "Certificates" |
+| `request.tls.client_common_name`, `client_emails`, `client_dns_names` | the names in it. The common name may be empty, and only the alternative names [say who somebody is](#who-somebody-is) |
+
+What one certificate was used for, with `jq`:
+```
+docker compose logs --no-log-prefix gateway | grep http.log.access |
+  jq -r 'select(.request.tls.client_serial == "<serial number>") | [(.ts | todate), .request.host, .request.method, .request.uri, .status] | @tsv'
+```
+
+* Headers, cookies, what was sent and the part of the address after `?` aren't logged, because they contain passwords and tokens. Some
+  applications put secrets into the path too, for example in links for sharing.
+* A WebSocket connection is one line, written when it ends. What went through it isn't known.
+* The log is limited to 500 MB, and is lost when the container is created anew, for example by an update. To keep it, send it to
+  another machine or program with one of [Docker's logging drivers](https://docs.docker.com/engine/logging/configure/). That somebody used a service at all is
+  [remembered for a year](setup-guide.md#logs-and-audit-events).
+* It's personal data: tell your collaborators about it, and don't keep it longer than you need it.
+
 ## Requests from other websites
 
 A browser sends the client certificate with every request to a service, also when another website makes it. So a page that somebody

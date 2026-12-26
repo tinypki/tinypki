@@ -191,6 +191,23 @@ def _transport(service: Service) -> str:
 			}}"""
 
 
+# Who did what in the service, one line for each request, refused ones too. Caddy adds the certificate's serial number and common name
+# itself. Not what comes with the request: headers and the query contain passwords, tokens and what people look for
+ACCESS_LOG = """
+	log {
+		format filter {
+			request>headers delete
+			request>uri regexp "[?].*" ""
+			resp_headers delete
+			user_id delete
+		}
+	}"""
+LOGGED_NAMES = """
+		log_append client_fingerprint {http.request.tls.client.fingerprint}
+		log_append client_emails {http.request.tls.client.san.emails}
+		log_append client_dns_names {http.request.tls.client.san.dns_names}"""
+
+
 def render_service(service: Service, directory: str) -> str:
     host = service.hostname
     pem = os.path.join(directory, certificate_file(host)) if is_issued_here(host) else WILDCARD_FILE if WILDCARD_DOMAIN else None
@@ -204,8 +221,8 @@ def render_service(service: Service, directory: str) -> str:
 {host} {{
 	tls{files} {{
 		import certificate_required
-	}}{hsts}
-	route {{
+	}}{hsts}{ACCESS_LOG}
+	route {{{LOGGED_NAMES}
 		# "Connection: Remote-User" would make reverse_proxy remove that header, after TinyPKI has said who it is. Only
 		# WebSocket may turn a connection into another one, of which later requests wouldn't be checked
 		@websocket header_regexp Upgrade (?i)^websocket$

@@ -314,7 +314,7 @@ TinyPKI opens up to 56 connections to PostgreSQL altogether, which matters if it
 
 ### Logs and audit events
 
-The containers' logs are limited to 100 MB each, so that nobody can fill the disk. The oldest lines are deleted first. So that a flood of
+The containers' logs are limited to 100 MB each (500 MB for `gateway`, which logs [every request to a service](services.md#who-did-what)), so that nobody can fill the disk. The oldest lines are deleted first. So that a flood of
 requests doesn't push out everything else, `webapp` logs at most 60 requests a minute from one address and 600 altogether among those
 that anybody can send, and once a minute says how many more there were. `/public/healthz` isn't logged.
 

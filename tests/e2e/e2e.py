@@ -29,6 +29,7 @@ against mock_dns.py.
 """
 import argparse
 import base64
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -422,7 +423,8 @@ def test_bundle(args, workdir: str) -> None:
         with step("bundle: a flood from outside has limits"):
             for service, memory in {"caddy-portal": 512, "gateway": 512, "caddy-http": 512, "dmz": 512, "webapp": 1024, "db": 0}.items():
                 host = json.loads(run(["docker", "inspect", dc("ps", "-q", service).stdout.strip()]).stdout)[0]["HostConfig"]
-                check(host["Memory"] == memory << 20 and host["LogConfig"]["Config"].get("max-size") == "20m", f"{service}: {host}")
+                check(host["Memory"] == memory << 20 and host["LogConfig"]["Config"].get("max-size") == ("100m" if service == "gateway" else "20m"),
+                      f"{service}: {host}")
 
         with step("bundle: unfinished requests don't hold the portal"):
             def connect() -> ssl.SSLSocket:
@@ -1829,7 +1831,9 @@ services:
                  "-v", f"{client}:/etc/caddy/Caddyfile:ro", CADDY_IMAGE])
             server = Http(f"https://{ACME_CLIENT_HOST}:{ACME_CLIENT_PORT}", root)
             wait_until(lambda: server.request("GET", "/")[1] == b"hello", "the server's certificate", timeout=60)
-            certs = wait_until(lambda: admin("GET", f"x509/certs?search={ACME_CLIENT_HOST}")["result"]["data"],
+            # Step CA writes down the provisioner after the certificate
+            certs = wait_until(lambda: (lambda found: found if found and all(c["provisioner_name"] for c in found) else None)(
+                                   admin("GET", f"x509/certs?search={ACME_CLIENT_HOST}")["result"]["data"]),
                                "the certificate to be indexed", timeout=30)
             check([c["provisioner_name"] for c in certs] == ["servers"], f"the server's certificate: {certs}")
 
@@ -2253,6 +2257,24 @@ asyncio.run(main())
             check(set(answers) == {"200", "401", "403", "503"}, f"answers of the portal: {answers}")
             check(https.request("GET", "/public/api/redeem/providers")[0] == 200, "the portal afterwards")
 
+        def check_access_log() -> None:
+            def logged(path: str) -> list[dict]:
+                lines = [json.loads(line[line.index("{"):]) for line in dc.logs("gateway").splitlines() if '"http.log.access' in line]
+                return [e for e in lines if e["request"]["uri"] == path]
+
+            service.json("GET", "/who-did-what?token=e2e-secret", cert=janusz, headers={"Authorization": "e2e-secret", "Cookie": "a=e2e-secret"})
+            check(service.request("GET", "/who-is-refused?e2e-secret", cert=partner)[0] == 403, "no access")
+            for path, cert, status in (("/who-did-what", janusz, 200), ("/who-is-refused", partner, 403)):
+                entry = wait_until(lambda: logged(path), "the access log")[0]
+                pem = re.search("-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", open(cert[0]).read(), re.S).group(0)
+                check((entry["request"]["tls"]["client_serial"], entry["client_fingerprint"])
+                      == (serial_of(cert[0]), hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()), f"{entry}")
+                check((entry["status"], entry["request"]["method"]) == (status, "GET")
+                      and entry["request"]["host"].startswith(SERVICE_HOST), f"{entry}")
+                check("client_common_name" in entry["request"]["tls"] and entry["client_emails"] + entry["client_dns_names"], f"{entry}")
+            check(logged("/who-did-what")[0]["client_emails"] == ["janusz@staff.test"], "names")
+            check("e2e-secret" not in dc.logs("gateway"), "secrets in the log")
+
         with step("access: services behind the reverse proxy: what the service gets"):
             allow(groups=["staff"], collaborators=["janusz@staff.test"])
             spoofed = {"Remote-User": "root", "Remote_User": "root", "Remote-Groups": "admins", "remote_groups": "admins",
@@ -2287,6 +2309,8 @@ asyncio.run(main())
                     conn.sendall(f"GET / HTTP/1.1\r\nHost: {SERVICE_HOST}:{ACCESS_SERVICES_PORT}\r\nConnection: close\r\n\r\n".encode())
                     got = json.loads(conn.makefile("rb").read().partition(b"\r\n\r\n")[2])["headers"]
             check(ipaddress.ip_address(got["x-forwarded-for"]).version == 6, f"over IPv6: {got}")
+
+            check_access_log()
             # "Connection" names headers that a proxy must not pass on
             for value in ("close, Remote-User, Remote-Groups", "remote-user", "keep-alive, X-Forwarded-For, Remote-Email, Remote-Name"):
                 # urllib would replace it

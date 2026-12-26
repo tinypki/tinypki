@@ -76,6 +76,13 @@ x-logging: &logging
     max-size: 20m
     max-file: "5"
 
+# of the services' reverse proxy, which logs every request to them; only people with a certificate can make it grow
+x-access-logging: &access-logging
+  driver: json-file
+  options:
+    max-size: 100m
+    max-file: "5"
+
 # For what faces the Internet: a flood of requests may restart it, but not take the memory of everything else on this machine,
 # nor its processor time (a quarter of the usual share, when there isn't enough for all; no limit otherwise)
 x-internet-facing: &internet-facing
@@ -298,7 +305,7 @@ services:
   gateway:
     <<: *internet-facing
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-    logging: *logging
+    logging: *access-logging
     restart: unless-stopped
     entrypoint: ["sh", "/usr/local/bin/tinypki-gateway-start"]
     # root without its usual powers, except for reading TinyPKI's files, which belong to another user
