@@ -38,14 +38,12 @@ type endpoint struct {
 }
 
 type refusal struct {
-	status int
-	code   string
-	// {"detail": ...} instead of {"error": {...}}, as the webapp does it
-	detail  bool
+	status  int
+	code    string
 	message string
 }
 
-var invalidToken = &refusal{status: http.StatusUnauthorized, detail: true, message: "Invalid token."}
+var invalidToken = &refusal{status: http.StatusUnauthorized, code: "INVALID_TOKEN", message: "Invalid token."}
 
 const (
 	redeem  = "/public/api/redeem/"

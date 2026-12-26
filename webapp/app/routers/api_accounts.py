@@ -4,7 +4,7 @@ from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Path, Query, Request
 from pydantic import BaseModel, Field
-from sqlmodel import Session, func, or_, select
+from sqlmodel import Session, func, or_, select, col
 
 from ..dbmodels.tinypki import Account
 from ..dependencies import get_session
@@ -13,7 +13,7 @@ from ..internal.audit import audit
 from ..internal.account_revocation import REVOCATION_ERRORS, revoke_account_certificates
 from ..internal.admins import is_panel_certificate
 from ..internal.api_examples import ISSUED_AT, SERIAL_NO, errors
-from ..internal.enrollment import utc_now
+from ..internal.util import utc_now
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.self_service import account_certificates, cancel_pending
 
@@ -53,11 +53,11 @@ def route_api_list_accounts(
     query = select(Account)
 
     if search and search.strip():
-        query = query.where(or_(*(column.icontains(search.strip(), autoescape=True)
+        query = query.where(or_(*(col(column).icontains(search.strip(), autoescape=True)
                                   for column in (Account.username, Account.name, Account.email))))
 
     count = session.exec(select(func.count()).select_from(query.subquery())).one()
-    accounts = session.exec(query.order_by(Account.last_sign_in_at.desc(), Account.id)
+    accounts = session.exec(query.order_by(col(Account.last_sign_in_at).desc(), col(Account.id))
                             .offset((page_no - 1) * ACCOUNTS_PER_PAGE).limit(ACCOUNTS_PER_PAGE)).all()
     certificates = account_certificates(session, [a.id for a in accounts], utc_now())
 

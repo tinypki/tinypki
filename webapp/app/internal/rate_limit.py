@@ -19,7 +19,7 @@ def client_bucket(address: str) -> str:
     except ValueError:
         return address
 
-    if ip.version == 6:
+    if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped:
             return str(ip.ipv4_mapped)
 

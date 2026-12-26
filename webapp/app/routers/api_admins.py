@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Annotated, Optional
 
 import httpx
@@ -15,6 +15,7 @@ from ..internal.api_examples import errors
 from ..internal.exc import NoDefaultProvisioner, RevokeReqStalledError, TinyPKIError, TinyPKIErrorReason
 from ..internal.invitation_logic import cancel_admin_invitations
 from ..internal.x509_revoke import common_revoke
+from ..internal.util import utc_now
 from ..middleware import app_logger
 from ..stepapi.revoke import CertAlreadyRevokedError, RevocationReason
 
@@ -40,7 +41,7 @@ class ListAdminsResponse(BaseModel):
 @router.get("/api/admins", summary="List panel users")
 def route_api_list_admins(session: Session = Depends(get_session)) -> ListAdminsResponse:
     """New ones are added with invitations whose blueprint has a `grants_role`."""
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = utc_now()
     admins = list_admins(session)
     certificates = certificates_by_identity(session, [a.identity for a in admins], now)
 
@@ -68,7 +69,7 @@ def route_api_set_role(identity: Annotated[str, Path(examples=["anna-admin"])], 
     Takes effect at once, also for certificates issued before. The last administrator with a valid certificate can't
     become an operator.
     """
-    admin = set_role(session, identity, body.role, datetime.now(timezone.utc).replace(tzinfo=None))
+    admin = set_role(session, identity, body.role, utc_now())
     audit("Role of a panel user changed", identity=admin.identity, role=admin.role.value,
           by=request.state.auth_client_cert["identity"])
 
@@ -88,7 +89,7 @@ async def route_api_remove_admin(identity: Annotated[str, Path(examples=["anna-a
     same name is invited again. Invitations to the panel with their name that haven't been redeemed are deleted for the
     same reason. The last administrator with a valid certificate can't be removed.
     """
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = utc_now()
     admin = get_removable_admin(session, identity, now)
     # first, so that no certificate is issued after the existing ones have been looked up
     cancelled = cancel_admin_invitations(session, admin.identity, now)

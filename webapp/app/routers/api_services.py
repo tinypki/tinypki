@@ -74,7 +74,7 @@ _GROUP_EXAMPLES = {
 
 
 def _group_out(session: Session, group: AccessGroup) -> AccessGroupOut:
-    return AccessGroupOut(name=group.name, rules=group.rules, services=_services_with(session, group.name))
+    return AccessGroupOut(name=group.name, rules=[Rule(**rule) for rule in group.rules], services=_services_with(session, group.name))
 
 
 def _services_with(session: Session, group: str) -> list[str]:
@@ -180,7 +180,8 @@ class ServiceSettings(BaseModel):
         default=False, description="Accept requests that another website makes in somebody's browser and that could change "
                                    "something: other methods than GET, HEAD and OPTIONS, and WebSocket. Otherwise they get 403")
     collaborators: list[Collaborator] = Field(
-        default=[], examples=[["janusz@example.com"]], description="Who can use it: an e-mail SAN or a DNS SAN of their certificates, never the CN")
+        default=[], examples=[["janusz@example.com"]],
+        description="Who can use it: an e-mail SAN or a DNS SAN of their certificates, never the CN")
     groups: list[NonEmptyStr] = Field(default=[], examples=[["staff"]], description="Access groups that can use it")
     provisioners: Optional[list[NonEmptyStr]] = Field(
         default=None, examples=[None], min_length=1,
@@ -267,7 +268,7 @@ async def route_api_create_service(
         request: Request,
         body: Annotated[ServiceCreate, Body(openapi_examples=examples(
             **{k: (summary, {"name": name, **value}) for name, (k, (summary, value)) in
-               zip(("Grafana", "Wiki"), _SERVICE_EXAMPLES.items())}))],
+               zip(("Grafana", "Wiki"), _SERVICE_EXAMPLES.items(), strict=True)}))],
         session: Session = Depends(get_session)) -> ServiceOut:
     """The reverse proxy needs a few seconds to take it over. Without collaborators and groups, nobody can use it."""
     if session.get(Service, body.name):
@@ -325,4 +326,4 @@ def route_api_certificate_services(serial_no: Annotated[str, Path(examples=[SERI
 
     return ServiceAccessResponse(services=[
         ServiceAccess(service=s.name, url=service_url(s), enabled=s.enabled, allowed=d.allowed, trusted_provisioner=d.trusted,
-                      collaborators=d.collaborators, groups=d.groups) for s, d in decide_all(session, facts)])
+                      collaborators=list(d.collaborators), groups=list(d.groups)) for s, d in decide_all(session, facts)])

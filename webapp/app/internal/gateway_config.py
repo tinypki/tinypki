@@ -259,7 +259,7 @@ async def _prepare(service: Service, directory: str) -> str:
 
     try:
         rendered = render_service(service, directory)
-    except Exception as e:  # noqa: a service mustn't stop the others from being published
+    except Exception as e:  # a service mustn't stop the others from being published
         raise _NotPublished(f"The reverse proxy can't use these settings: {e}") from e
 
     try:
@@ -267,7 +267,7 @@ async def _prepare(service: Service, directory: str) -> str:
             await ensure_server_cert(directory, service.hostname, certificate_file(service.hostname))
     except NoDefaultProvisioner as e:
         raise _NotPublished("TinyPKI has no provisioner to issue the certificate for this hostname with.") from e
-    except Exception as e:  # noqa: as above
+    except Exception as e:  # as above
         raise _NotPublished(f"Unable to issue the certificate for this hostname: {e}") from e
 
     return rendered
@@ -318,7 +318,7 @@ async def keep_services_published() -> None:
         try:
             await publish_services()
             failed = bool(problems)
-        except Exception as e:  # noqa
+        except Exception as e:
             logger.exception("Unable to write the reverse proxy's configuration of services", exc_info=e)
             failed = True
 

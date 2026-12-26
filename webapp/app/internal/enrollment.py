@@ -9,24 +9,25 @@ the browser gets the same token as with an ordinary invitation (redeem_logic.cre
 import hashlib
 import hmac
 import secrets
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Optional
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Literal, Optional
 
 import structlog
 from fastapi import Request, Response
 from sqlalchemy import delete, func, update
-from sqlmodel import Session, select
+from sqlmodel import Session, select, col
 
 from .admins import forget_unused_admin, invitation_identities, invitation_names
 from .audit import audit
 from .exc import TinyPKIError, TinyPKIErrorReason
 from .features import check_enrollment_enabled, check_kind_enabled
 from .identity import IdentityError, Profile, authorization_request, fetch_user_data, map_profile
-from .invitation_logic import create_invitation
+from .invitation_logic import add_invitation, prepare_invitation
 from .messages import send_code
 from .self_service import (SelfService, availability, cancel_pending, check_available, check_not_blocked, find_account, lock,
                            lock_account, save_account)
+from .util import utc_now
 from ..config import LOG_NAME, REQUIRE_CODE, derive_key
 from ..dbmodels.tinypki import (Account, Enrollment, EnrollmentKind, IdentityProvider, InvitationStatus, TinyBlueprint,
                                 TinyInvitation, VerificationCode)
@@ -51,10 +52,6 @@ WRONG_CODES_LIMIT = 5
 _CODE_KEY = derive_key("verification-code/v1")
 
 
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
 # Marks the answers to an administrator's test. Providers send everybody back to the portal, but the test's cookie belongs to
 # the panel, so the portal passes them on
 TEST_STATE = "test."
@@ -69,9 +66,9 @@ def _hash(token: str) -> str:
 def start_enrollment(session: Session, response: Response, kind: EnrollmentKind, **fields) -> Enrollment:
     now = utc_now()
     # other requests may be deleting the same ones; two that wait for each other would both fail
-    session.exec(delete(Enrollment).where(Enrollment.id.in_(
+    session.exec(delete(Enrollment).where(col(Enrollment.id).in_(
         select(Enrollment.id).where(Enrollment.expires_at < now).with_for_update(skip_locked=True))))
-    session.exec(delete(VerificationCode).where(VerificationCode.id.in_(
+    session.exec(delete(VerificationCode).where(col(VerificationCode.id).in_(
         select(VerificationCode.id).where(VerificationCode.created_at < now - timedelta(days=1)).with_for_update(skip_locked=True))))
 
     token = secrets.token_urlsafe(32)
@@ -113,10 +110,16 @@ def enrollment_profile(enrollment: Enrollment) -> Optional[Profile]:
     return Profile(**enrollment.profile) if enrollment.profile and enrollment.kind is not EnrollmentKind.TEST else None
 
 
+def _provider_of(enrollment: Enrollment) -> str:
+    """The one that the profile is from."""
+    assert enrollment.provider_name
+    return enrollment.provider_name
+
+
 def enrollment_invitation(session: Session, enrollment: Enrollment) -> TinyInvitation:
     invitation = session.get(TinyInvitation, enrollment.invitation_id)
 
-    if invitation.status is not InvitationStatus.OPENED or invitation.expires_at <= utc_now():
+    if not invitation or invitation.status is not InvitationStatus.OPENED or invitation.expires_at <= utc_now():
         raise TinyPKIError(403, TinyPKIErrorReason.REDEEM_CODE_EXPIRED)
 
     return invitation
@@ -136,8 +139,11 @@ class Step:
         return hashlib.sha256((self.destination or "").encode("utf-8")).hexdigest()[:16]
 
     @property
-    def type(self) -> str:
-        return "SIGN_IN" if self.provider else self.destination.partition(":")[0].upper()
+    def type(self) -> Literal["SIGN_IN", "EMAIL", "PHONE"]:
+        if self.provider:
+            return "SIGN_IN"
+
+        return "PHONE" if (self.destination or "").startswith("phone:") else "EMAIL"
 
     @property
     def hint(self) -> Optional[str]:
@@ -180,8 +186,7 @@ def invitation_steps(enrollment: Enrollment, invitation: TinyInvitation) -> list
     return steps + [Step(destination=d) for d in _invitation_destinations(invitation) if not _is_proven(enrollment, profile, d)]
 
 
-def self_service_steps(enrollment: Enrollment, settings: SelfService) -> list[Step]:
-    profile = enrollment_profile(enrollment)
+def self_service_steps(enrollment: Enrollment, profile: Profile, settings: SelfService) -> list[Step]:
 
     if not (REQUIRE_CODE or settings.uses_email()):
         return []
@@ -211,7 +216,7 @@ class Offer:
     settings: SelfService
     steps: list[Step]
     common_name: Optional[str] = None
-    subject_alt_names: list[str] = ()
+    subject_alt_names: list[str] = field(default_factory=list)
     # why the account can't get it at the moment
     problem: Optional[str] = None
 
@@ -223,7 +228,12 @@ def self_service_blueprints(session: Session, provider: Optional[str] = None) ->
 
 
 def self_service_offers(session: Session, enrollment: Enrollment) -> list[Offer]:
+    """Nothing before somebody has signed in."""
     profile, offers = enrollment_profile(enrollment), []
+
+    if not profile:
+        return []
+
     account = find_account(session, profile)
     check_not_blocked(account)
 
@@ -235,7 +245,7 @@ def self_service_offers(session: Session, enrollment: Enrollment) -> list[Offer]
         offers.append(offer)
 
         try:
-            offer.steps = self_service_steps(enrollment, settings)
+            offer.steps = self_service_steps(enrollment, profile, settings)
             offer.common_name, offer.subject_alt_names = settings.names(profile)
 
             # whether a name is taken is told only to somebody whose name it is
@@ -277,7 +287,7 @@ async def begin_sign_in(session: Session, enrollment: Enrollment, *, choose_acco
 
 
 def _check_invited_account(invitation: TinyInvitation, profile: Profile) -> None:
-    username, email = (invitation.sign_in.get(k) for k in ("username", "email"))
+    username, email = ((invitation.sign_in or {}).get(k) for k in ("username", "email"))
 
     if (username and username.lower() != (profile.username or "").lower()) or (email and email.lower() != profile.email):
         account = profile.username or profile.email or profile.id
@@ -287,8 +297,8 @@ def _check_invited_account(invitation: TinyInvitation, profile: Profile) -> None
 def is_test_under_way(session: Session, state: str) -> bool:
     """Whether an administrator's test is waiting for this answer. Anybody can make up one that only looks like it."""
     waiting = session.exec(select(Enrollment.sign_in_state).where(
-        Enrollment.kind == EnrollmentKind.TEST, Enrollment.expires_at > utc_now(), Enrollment.sign_in_state.is_not(None))).all()
-    return any([hmac.compare_digest(s["state"].encode("utf-8"), state.encode("utf-8")) for s in waiting])
+        Enrollment.kind == EnrollmentKind.TEST, Enrollment.expires_at > utc_now(), col(Enrollment.sign_in_state).is_not(None))).all()
+    return any(hmac.compare_digest(s["state"].encode("utf-8"), state.encode("utf-8")) for s in waiting if s)
 
 
 async def finish_sign_in(session: Session, enrollment: Enrollment, *, state: Optional[str], code: Optional[str],
@@ -356,15 +366,12 @@ def _missing_steps(session: Session, enrollment: Enrollment) -> list[Step]:
         # first signing in: it may make a code unnecessary, and shows whether it's the right person at all
         return [] if any(s.provider for s in steps) else steps
 
-    if not enrollment.profile:
-        return []
-
     return [step for offer in self_service_offers(session, enrollment) for step in offer.steps]
 
 
 def _find_step(session: Session, enrollment: Enrollment, step_id: str) -> str:
     for step in _missing_steps(session, enrollment):
-        if step.id == step_id:
+        if step.id == step_id and step.destination:
             return step.destination
 
     raise TinyPKIError(404, TinyPKIErrorReason.OBJECT_NOT_FOUND)
@@ -388,8 +395,8 @@ async def send_verification_code(session: Session, enrollment: Enrollment, step_
     code = f"{secrets.randbelow(1_000_000):06}"
     # only the newest code works
     session.exec(update(VerificationCode).where(
-        VerificationCode.enrollment_id == enrollment.id, VerificationCode.destination == destination,
-        VerificationCode.expires_at > now).values(expires_at=now))
+        col(VerificationCode.enrollment_id) == enrollment.id, col(VerificationCode.destination) == destination,
+        col(VerificationCode.expires_at) > now).values(expires_at=now))
     stored = VerificationCode(enrollment_id=enrollment.id, destination=destination, created_at=now,
                               code_hash=_code_hash(enrollment, destination, code), expires_at=now + CODE_LIFETIME)
     session.add(stored)
@@ -448,15 +455,20 @@ def check_verification_code(session: Session, enrollment: Enrollment, step_id: s
             # redeemed or failed while this request was waiting
             raise TinyPKIError(403, TinyPKIErrorReason.REDEEM_CODE_EXPIRED)
     else:
-        account = lock_account(session, enrollment_profile(enrollment), enrollment.provider_name, now)
+        profile = enrollment_profile(enrollment)
+
+        if not profile:
+            raise TinyPKIError(403, TinyPKIErrorReason.STEPS_MISSING)
+
+        account = lock_account(session, profile, _provider_of(enrollment), now)
 
     # counting the attempt and reading the code is one operation, so that parallel requests don't get more attempts
     stored = session.exec(
         update(VerificationCode)
-        .where(VerificationCode.enrollment_id == enrollment.id, VerificationCode.destination == destination,
-               VerificationCode.expires_at > now, VerificationCode.attempts < CODE_ATTEMPTS)
+        .where(col(VerificationCode.enrollment_id) == enrollment.id, col(VerificationCode.destination) == destination,
+               col(VerificationCode.expires_at) > now, col(VerificationCode.attempts) < CODE_ATTEMPTS)
         .values(attempts=VerificationCode.attempts + 1)
-        .returning(VerificationCode.id, VerificationCode.code_hash, VerificationCode.attempts)).first()
+        .returning(col(VerificationCode.id), col(VerificationCode.code_hash), col(VerificationCode.attempts))).first()
 
     if not stored:
         # nothing was compared, so it's no attempt at guessing
@@ -464,9 +476,10 @@ def check_verification_code(session: Session, enrollment: Enrollment, step_id: s
         raise TinyPKIError(400, TinyPKIErrorReason.CODE_EXPIRED)
 
     if not hmac.compare_digest(stored.code_hash, _code_hash(enrollment, destination, code)):
-        counted = invitation or account
-        counted.wrong_codes += 1
-        session.add(counted)
+        if invitation:
+            invitation.wrong_codes += 1
+        if account:
+            account.wrong_codes += 1
 
         # in the same transaction as the last attempt: whoever is waiting for the lock must find it burnt or blocked
         if invitation and invitation.wrong_codes >= WRONG_CODES_LIMIT:
@@ -507,7 +520,7 @@ def complete_invitation(session: Session, enrollment: Enrollment) -> tuple[TinyI
     if not profile:
         return invitation, None
 
-    return invitation, save_account(session, profile, enrollment.provider_name, utc_now()).id
+    return invitation, save_account(session, profile, _provider_of(enrollment), utc_now()).id
 
 
 async def complete_self_service(session: Session, enrollment: Enrollment, blueprint_name: str) -> TinyInvitation:
@@ -520,26 +533,27 @@ async def complete_self_service(session: Session, enrollment: Enrollment, bluepr
 
     blueprint, settings = found[0]
 
-    if self_service_steps(enrollment, settings):
+    if self_service_steps(enrollment, profile, settings):
         raise TinyPKIError(403, TinyPKIErrorReason.STEPS_MISSING)
 
     cn, sans = settings.names(profile)
     check_available(session, find_account(session, profile), blueprint.name, settings, cn, sans, utc_now())
-    account_id = save_account(session, profile, enrollment.provider_name, utc_now()).id
+    account_id = save_account(session, profile, _provider_of(enrollment), utc_now()).id
 
-    def before_adding() -> None:
-        # Again, because time has passed since the check above. This time nobody else can do the same before the invitation has
-        # been added, so two requests can't both find the last certificate or the name available. Whichever is second finds
-        # the first one's invitation.
-        lock(session, "names")
-        # nor can the account be blocked in the meantime
-        account = lock_account(session, profile, enrollment.provider_name, utc_now())
-        cancel_pending(session, account_id, blueprint_name=blueprint_name, commit=False)
-        check_available(session, account, blueprint_name, settings, cn, sans, utc_now())
+    invitation, _ = await prepare_invitation(session, blueprint, cn, sans, validity=SELF_SERVICE_VALIDITY)
+    invitation.status = InvitationStatus.OPENED
+    invitation.account_id = account_id
+    invitation.self_service = True
 
-    invitation, _ = await create_invitation(
-        session, blueprint, blueprint.not_after, cn, sans, invitation_validity=SELF_SERVICE_VALIDITY,
-        before_adding=before_adding, status=InvitationStatus.OPENED, account_id=account_id, self_service=True)
+    # Again, because time has passed since the check above. This time nobody else can do the same before the invitation has
+    # been added, so two requests can't both find the last certificate or the name available. Whichever is second finds
+    # the first one's invitation.
+    lock(session, "names")
+    # nor can the account be blocked in the meantime
+    account = lock_account(session, profile, _provider_of(enrollment), utc_now())
+    cancel_pending(session, account_id, blueprint_name=blueprint_name, commit=False)
+    check_available(session, account, blueprint_name, settings, cn, sans, utc_now())
+    add_invitation(session, invitation)
     audit("Certificate requested without an invitation", blueprint=blueprint_name, account_id=account_id,
           names=invitation_names(cn, sans))
     return invitation

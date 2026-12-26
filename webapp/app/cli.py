@@ -17,9 +17,9 @@ import sys
 
 
 
-def _read_secret(path: str | None) -> str | None:
+def _read_secret(path: str | None) -> str:
     if not path:
-        return None
+        return ""
 
     with open(path, "r") as f:
         return f.read().strip()
@@ -95,7 +95,7 @@ def cmd_admin_link(args) -> int:
 
 def cmd_allow_sign_in(args) -> int:
     _setup_logging()
-    from datetime import datetime, timezone
+    from .internal.util import utc_now
     from sqlmodel import Session
     from .dbmodels.tinypki import TinyJWKProvisioner
     from .dependencies import engine
@@ -110,7 +110,7 @@ def cmd_allow_sign_in(args) -> int:
             return 1
 
         # unlike in the panel, not a reason to refuse: this is for when nobody can sign in to revoke them
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        now = utc_now()
         existing = [] if provisioner.allows_sign_in else administrators_certificates(session, provisioner.name, now)
         provisioner.allows_sign_in = True
         session.add(provisioner)
@@ -171,15 +171,16 @@ def cmd_doctor(args) -> int:
 
 def cmd_audit(args) -> int:
     import json
-    from datetime import datetime, timedelta, timezone
-    from sqlmodel import Session, select
+    from datetime import timedelta
+    from .internal.util import utc_now
+    from sqlmodel import Session, col, select
     from .dbmodels.tinypki import AuditEvent
     from .dependencies import engine
 
-    since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=args.days)
+    since = utc_now() - timedelta(days=args.days)
 
     with Session(engine) as session:
-        for e in session.exec(select(AuditEvent).where(AuditEvent.time >= since).order_by(AuditEvent.time, AuditEvent.id)
+        for e in session.exec(select(AuditEvent).where(AuditEvent.time >= since).order_by(col(AuditEvent.time), col(AuditEvent.id))
                               .execution_options(yield_per=1000)):
             print(json.dumps({"time": e.time.isoformat() + "Z", "event": e.event, "by": e.by, "client": e.client,
                               "request_id": e.request_id, **e.details}, ensure_ascii=False))

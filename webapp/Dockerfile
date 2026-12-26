@@ -19,6 +19,13 @@ RUN python3 -c 'import tomllib; print(*tomllib.load(open("pyproject.toml", "rb")
     python3 -m venv --without-pip /opt/venv && \
     pip --python /opt/venv/bin/python3 install --no-cache-dir --no-index --find-links wheels -r direct.txt
 
+# Only for the checks (see docs/local-development.md): not a part of the image
+FROM packages AS checks
+COPY requirements-dev.txt ./
+RUN pip --python /opt/venv/bin/python3 install --no-cache-dir --require-hashes --only-binary :all: -r requirements-dev.txt
+ENV PATH=/opt/venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1 RUFF_NO_CACHE=true MYPY_CACHE_DIR=/tmp/mypy
+WORKDIR /repo/webapp
+
 FROM python:3.15.3-alpine3.25@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
 RUN apk add --no-cache libpq
 COPY --from=packages /opt/venv /opt/venv

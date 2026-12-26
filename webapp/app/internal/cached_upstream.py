@@ -52,7 +52,7 @@ async def cached_upstream_request(path: str) -> CachedUpstreamResponse:
 
     try:
         response = await _fetch(path)
-    except Exception as e:  # noqa
+    except Exception as e:
         if isinstance(e, httpx.HTTPStatusError):
             reason = f"Step CA answered HTTP {e.response.status_code}"
         else:

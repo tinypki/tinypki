@@ -5,10 +5,13 @@ Everything in these tables is derived from the Step CA database and can be dropp
 at any time (see app/indexer.py).
 """
 from datetime import datetime
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, Optional
 
 from sqlalchemy.orm import RelationshipProperty
 from sqlmodel import Field, SQLModel, Column, JSON, ARRAY, String, Relationship
+
+if TYPE_CHECKING:
+    from .tinypki import TinyInvitation
 
 
 class Revocation(SQLModel, table=True):
@@ -80,7 +83,8 @@ class Certificate(SQLModel, table=True):
         schema_extra={"examples": ["2026-02-27T14:43:14"]}
     )
     cert_pem: str = Field(
-        schema_extra={"examples": ["-----BEGIN CERTIFICATE-----\nMIICMjCCAdigAwIBAgIQX0ZyS0w3R6ZLP3eC38dKYzAKBggqhkjOPQQDAjA4MRIw\n...\n-----END CERTIFICATE-----\n"]}
+        schema_extra={"examples": ["-----BEGIN CERTIFICATE-----\n"
+                                   "MIICMjCCAdigAwIBAgIQX0ZyS0w3R6ZLP3eC38dKYzAKBggqhkjOPQQDAjA4MRIw\n...\n-----END CERTIFICATE-----\n"]}
     )
 
     # from Step CA's x509_certs_data table; empty when Step CA did not record it (e.g. some renewals)

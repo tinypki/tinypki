@@ -138,7 +138,7 @@ class TinyInvitation(SQLModel, table=True):
     blueprint_name: str = Field(index=True, foreign_key="tinyblueprint.name")
 
     subject_common_name: Optional[str] = Field(index=True, nullable=True)
-    subject_alt_names: List[str] = Field(sa_column=Column(ARRAY(String), index=True), default_factory=lambda: [])
+    subject_alt_names: List[str] = Field(sa_column=Column(ARRAY(String), index=True), default_factory=list)
     template_data: dict = Field(default_factory=dict, sa_column=Column(JSON))
     not_after: str = Field()
 
@@ -170,7 +170,7 @@ class TinyInvitation(SQLModel, table=True):
     keygen_flow: Optional[KeygenFlow] = Field(nullable=True)
     error_message: Optional[str] = Field(nullable=True, default=None)
 
-    blueprint: Optional["TinyBlueprint"] = Relationship()
+    blueprint: "TinyBlueprint" = Relationship()
     certificate: Optional["Certificate"] = Relationship(
         sa_relationship=RelationshipProperty(
             "Certificate",

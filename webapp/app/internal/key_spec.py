@@ -1,254 +1,190 @@
+"""Kinds of keys that blueprints can ask for, in the notation <algorithm>[/<key size or curve>/<hash>]."""
+from abc import ABC, abstractmethod
+
 from cryptography import x509
-from cryptography.hazmat.bindings._rust import ObjectIdentifier
-from cryptography.hazmat.primitives.asymmetric import rsa, ec
-from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePrivateKey
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
-from cryptography.hazmat.primitives.hashes import SHA256, SHA384, SHA512
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.hashes import SHA256, SHA384, SHA512, HashAlgorithm
+from cryptography.x509.oid import SignatureAlgorithmOID
 
-KEY_SPEC_CLASSES = {}
+type PrivateKey = rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey | Ed25519PrivateKey
 
-
-def key_spec(algorithm):
-    global KEY_SPEC_CLASSES
-
-    def wrapper(func):
-        KEY_SPEC_CLASSES[algorithm] = func
-        return func
-
-    return wrapper
+_HASHES: dict[str, type[SHA256 | SHA384 | SHA512]] = {"SHA-256": SHA256, "SHA-384": SHA384, "SHA-512": SHA512}
 
 
-def _resolve_mapping_two_keys(mapping, key0, key1):
-    for record in mapping:
-        if record[0] != key0:
-            continue
+def _lookup[T](mapping: dict[str, T], name: str) -> T:
+    if name not in mapping:
+        raise ValueError(f"Unknown value: {name}")
 
-        if record[1] != key1:
-            continue
-
-        return record
-
-    raise ValueError(f"Unknown value: {key0}, {key1}")
+    return mapping[name]
 
 
-def _resolve_mapping_single_key(mapping, key0):
-    for record in mapping:
-        if record[0] != key0:
-            continue
-
-        return record
-
-    raise ValueError(f"Unknown value: {key0}")
+def _expect(what: str, actual: object, expected: object) -> None:
+    if actual != expected:
+        raise ValueError(f"Incorrect {what} in CSR.\n  Actual: {actual}.\n  Expected: {expected}")
 
 
-class KeySpec:
-    _MAP = []
+class KeySpec(ABC):
+    @abstractmethod
+    def generate_private_key(self) -> PrivateKey: ...
 
-    def __init__(self, algorithm, **kwargs):
-        self.algorithm = algorithm
+    @abstractmethod
+    def verify_csr(self, csr: x509.CertificateSigningRequest) -> None:
+        """Raises ValueError if the CSR has another kind of key or signature."""
 
-    def generate_private_key(self):
-        raise NotImplemented("Base class KeySpec is abstract.")
+    @abstractmethod
+    def create_hash_instance(self) -> SHA256 | SHA384 | SHA512 | None:
+        """For signing a CSR with the key."""
 
-    def verify_csr(self, csr: x509.CertificateSigningRequest):
-        raise NotImplemented("Base class KeySpec is abstract.")
+    def rsa_padding(self) -> padding.PSS | None:
+        """For signing a CSR with an RSA key; None: PKCS #1 v1.5."""
+        return None
 
-    def create_hash_instance(self):
-        raise NotImplemented("Base class KeySpec is abstract.")
+    @abstractmethod
+    def to_dict(self) -> dict:
+        """What the browser needs to generate the key."""
 
-    def to_dict(self):
-        raise NotImplemented("Base class KeySpec is abstract.")
+    def to_string(self) -> str:
+        return "/".join(str(value) for value in self.to_dict().values())
 
     @staticmethod
-    def from_string(key_spec_str: str):
-        parts = key_spec_str.split("/")
-        algorithm_name = parts[0]
+    def from_string(spec: str) -> KeySpec:
+        match spec.split("/"):
+            case ["RSASSA-PKCS1-v1_5" | "RSA-PSS" as algorithm, key_size, hash_algorithm]:
+                return RSAKeySpec(algorithm, int(key_size), hash_algorithm)
+            case ["ECDSA", curve, hash_algorithm]:
+                return ECDSAKeySpec(curve, hash_algorithm)
+            case ["Ed25519"]:
+                return Ed25519KeySpec()
 
-        if algorithm_name not in KEY_SPEC_CLASSES:
-            raise ValueError("No such algorithm is supported: " + algorithm_name)
-
-        cls = KEY_SPEC_CLASSES[algorithm_name]
-        return cls(*parts)
-
-
-class KeySpecWithHash(KeySpec):
-    _MAP = [
-        ("SHA-256", SHA256),
-        ("SHA-384", SHA384),
-        ("SHA-512", SHA512),
-    ]
-
-    def __init__(self, *, hash_algorithm, algorithm, **kwargs):
-        super().__init__(algorithm=algorithm, **kwargs)
-        self.hash_algorithm, self.hash_algorithm_cls = _resolve_mapping_single_key(KeySpecWithHash._MAP, hash_algorithm)
-
-    def create_hash_instance(self):
-        return self.hash_algorithm_cls()
-
-    def _verify_hash(self, csr: x509.CertificateSigningRequest):
-        if type(csr.signature_hash_algorithm) != self.hash_algorithm_cls:
-            raise ValueError(f"Incorrect hash algorithm in CSR.\n"
-                             f"  Actual: {csr.signature_hash_algorithm.__class__}.\n"
-                             f"  Expected: {self.hash_algorithm_cls}")
+        raise ValueError(f"No such algorithm is supported: {spec}")
 
 
-@key_spec("RSASSA-PKCS1-v1_5")
-@key_spec("RSA-PSS")
-class RSAKeySpec(KeySpecWithHash):
-    _MAP = [
-        ("RSASSA-PKCS1-v1_5", "SHA-256", ObjectIdentifier("1.2.840.113549.1.1.11")),
-        ("RSASSA-PKCS1-v1_5", "SHA-384", ObjectIdentifier("1.2.840.113549.1.1.12")),
-        ("RSASSA-PKCS1-v1_5", "SHA-512", ObjectIdentifier("1.2.840.113549.1.1.13")),
-        ("RSA-PSS", "SHA-256", ObjectIdentifier("1.2.840.113549.1.1.10")),
-        ("RSA-PSS", "SHA-384", ObjectIdentifier("1.2.840.113549.1.1.10")),
-        ("RSA-PSS", "SHA-512", ObjectIdentifier("1.2.840.113549.1.1.10")),
-    ]
+class _KeySpecWithHash(KeySpec):
+    def __init__(self, hash_algorithm: str):
+        self.hash_algorithm = hash_algorithm
+        self._hash_class = _lookup(_HASHES, hash_algorithm)
 
-    def __init__(self, algorithm, key_size, hash_algorithm):
-        self.algorithm, self.hash_algorithm, self.algorithm_oid = _resolve_mapping_two_keys(RSAKeySpec._MAP, algorithm,
-                                                                                            hash_algorithm)
-        super().__init__(algorithm=algorithm, hash_algorithm=hash_algorithm)
+    def create_hash_instance(self) -> SHA256 | SHA384 | SHA512:
+        return self._hash_class()
 
-        self.key_size = int(key_size)
+    def _verify_hash(self, actual: HashAlgorithm | None) -> None:
+        _expect("hash algorithm", actual.name if actual else None, self._hash_class.name)
 
-    def generate_private_key(self) -> RSAPrivateKey:
+
+class RSAKeySpec(_KeySpecWithHash):
+    _SIGNATURES = {
+        "RSASSA-PKCS1-v1_5": {
+            "SHA-256": SignatureAlgorithmOID.RSA_WITH_SHA256,
+            "SHA-384": SignatureAlgorithmOID.RSA_WITH_SHA384,
+            "SHA-512": SignatureAlgorithmOID.RSA_WITH_SHA512,
+        },
+        # one for all; the hash is in its parameters
+        "RSA-PSS": dict.fromkeys(_HASHES, SignatureAlgorithmOID.RSASSA_PSS),
+    }
+
+    def __init__(self, algorithm: str, key_size: int, hash_algorithm: str):
+        super().__init__(hash_algorithm)
+        self.algorithm = algorithm
+        self.key_size = key_size
+        self._signature = _lookup(_lookup(self._SIGNATURES, algorithm), hash_algorithm)
+
+    def generate_private_key(self) -> rsa.RSAPrivateKey:
         return rsa.generate_private_key(public_exponent=65537, key_size=self.key_size)
 
-    def verify_csr(self, csr: x509.CertificateSigningRequest):
-        self._verify_hash(csr)
+    def rsa_padding(self) -> padding.PSS | None:
+        if self.algorithm != "RSA-PSS":
+            return None
 
-        if csr.signature_algorithm_oid != self.algorithm_oid:
-            raise ValueError(f"Incorrect signature algorithm in CSR.\n"
-                             f"  Actual: {csr.signature_algorithm_oid}.\n"
-                             f"  Expected: {self.algorithm_oid}")
+        # as browsers are asked to do it; Step CA accepts no other salt
+        return padding.PSS(mgf=padding.MGF1(self._hash_class()), salt_length=padding.PSS.DIGEST_LENGTH)
 
-        if csr.public_key().key_size != self.key_size:
-            raise ValueError(f"Incorrect key size in CSR.\n"
-                             f"  Actual: {csr.public_key().key_size}.\n"
-                             f"  Expected: {self.key_size}")
+    def verify_csr(self, csr: x509.CertificateSigningRequest) -> None:
+        self._verify_hash(csr.signature_hash_algorithm)
+        _expect("signature algorithm", csr.signature_algorithm_oid, self._signature)
+        key = csr.public_key()
 
-    def to_dict(self):
-        return {
-            "algorithm": self.algorithm,
-            "key_size": self.key_size,
-            "hash_algorithm": self.hash_algorithm,
-        }
+        if not isinstance(key, rsa.RSAPublicKey):
+            raise ValueError("The key in the CSR isn't an RSA one.")
 
-    def to_string(self):
-        return f"{self.algorithm}/{self.key_size}/{self.hash_algorithm}"
+        _expect("key size", key.key_size, self.key_size)
+
+    def to_dict(self) -> dict:
+        return {"algorithm": self.algorithm, "key_size": self.key_size, "hash_algorithm": self.hash_algorithm}
 
 
-@key_spec("ECDSA")
-class ECDSAKeySpec(KeySpecWithHash):
-    _MAP_CURVE = [
-        ("P-256", "secp256r1", ec.SECP256R1),
-        ("P-384", "secp384r1", ec.SECP384R1),
-        ("P-521", "secp521r1", ec.SECP521R1),
-    ]
+class ECDSAKeySpec(_KeySpecWithHash):
+    _CURVES: dict[str, type[ec.SECP256R1 | ec.SECP384R1 | ec.SECP521R1]] = {
+        "P-256": ec.SECP256R1, "P-384": ec.SECP384R1, "P-521": ec.SECP521R1}
+    _SIGNATURES = {
+        "SHA-256": SignatureAlgorithmOID.ECDSA_WITH_SHA256,
+        "SHA-384": SignatureAlgorithmOID.ECDSA_WITH_SHA384,
+        "SHA-512": SignatureAlgorithmOID.ECDSA_WITH_SHA512,
+    }
 
-    _MAP_ECDSA_HASH = [
-        ("SHA-256", ObjectIdentifier("1.2.840.10045.4.3.2")),
-        ("SHA-384", ObjectIdentifier("1.2.840.10045.4.3.3")),
-        ("SHA-512", ObjectIdentifier("1.2.840.10045.4.3.4")),
-    ]
+    def __init__(self, curve: str, hash_algorithm: str):
+        super().__init__(hash_algorithm)
+        self.curve = curve
+        self._curve_class = _lookup(self._CURVES, curve)
+        self._signature = _lookup(self._SIGNATURES, hash_algorithm)
 
-    def __init__(self, algorithm, curve, hash_algorithm):
-        if algorithm != "ECDSA":
-            raise ValueError(f"Unexpected algorithm: {algorithm}")
+    def generate_private_key(self) -> ec.EllipticCurvePrivateKey:
+        return ec.generate_private_key(self._curve_class())
 
-        super().__init__(algorithm="ECDSA", hash_algorithm=hash_algorithm)
+    def verify_csr(self, csr: x509.CertificateSigningRequest) -> None:
+        self._verify_hash(csr.signature_hash_algorithm)
+        _expect("signature algorithm", csr.signature_algorithm_oid, self._signature)
+        key = csr.public_key()
 
-        self.curve, self.pyca_curve_name, self.pyca_curve_cls = _resolve_mapping_single_key(ECDSAKeySpec._MAP_CURVE,
-                                                                                            curve)
-        self.hash_algorithm, self.signature_algorithm_oid = _resolve_mapping_single_key(ECDSAKeySpec._MAP_ECDSA_HASH,
-                                                                                        hash_algorithm)
+        if not isinstance(key, ec.EllipticCurvePublicKey):
+            raise ValueError("The key in the CSR isn't an elliptic curve one.")
 
-    def generate_private_key(self) -> EllipticCurvePrivateKey:
-        return ec.generate_private_key(self.pyca_curve_cls())
+        _expect("curve", key.curve.name, self._curve_class.name)
 
-    def verify_csr(self, csr: x509.CertificateSigningRequest):
-        self._verify_hash(csr)
-
-        if csr.signature_algorithm_oid != self.signature_algorithm_oid:
-            raise ValueError(f"Incorrect signature algorithm OID in CSR.\n"
-                             f"  Actual: {csr.signature_algorithm_oid}.\n"
-                             f"  Expected: {self.signature_algorithm_oid}")
-
-        if csr.public_key().curve.name != self.pyca_curve_name:
-            raise ValueError(f"Incorrect curve name in CSR.\n"
-                             f"  Actual: {csr.public_key().curve.name}.\n"
-                             f"  Expected: {self.pyca_curve_name}")
-
-    def to_dict(self):
-        return {
-            "algorithm": self.algorithm,
-            "curve": self.curve,
-            "hash_algorithm": self.hash_algorithm,
-        }
-
-    def to_string(self):
-        return f"{self.algorithm}/{self.curve}/{self.hash_algorithm}"
+    def to_dict(self) -> dict:
+        return {"algorithm": "ECDSA", "curve": self.curve, "hash_algorithm": self.hash_algorithm}
 
 
-@key_spec("Ed25519")
 class Ed25519KeySpec(KeySpec):
-    def __init__(self, algorithm):
-        if algorithm != "Ed25519":
-            raise ValueError(f"Unexpected algorithm: {algorithm}")
-
-        super().__init__(algorithm=algorithm)
-
-        self.signature_algorithm_oid = ObjectIdentifier("1.3.101.112")
-
-    def create_hash_instance(self):
+    def create_hash_instance(self) -> None:
         return None
 
     def generate_private_key(self) -> Ed25519PrivateKey:
         return Ed25519PrivateKey.generate()
 
-    def verify_csr(self, csr: x509.CertificateSigningRequest):
-        if csr.signature_algorithm_oid != self.signature_algorithm_oid:
-            raise ValueError(f"Incorrect signature algorithm in CSR.\n"
-                             f"  Actual: {csr.signature_algorithm_oid}.\n"
-                             f"  Expected: {self.signature_algorithm_oid}")
+    def verify_csr(self, csr: x509.CertificateSigningRequest) -> None:
+        _expect("signature algorithm", csr.signature_algorithm_oid, SignatureAlgorithmOID.ED25519)
 
-    def to_dict(self):
-        return {
-            "algorithm": self.algorithm,
-        }
+        if not isinstance(csr.public_key(), Ed25519PublicKey):
+            raise ValueError("The key in the CSR isn't an Ed25519 one.")
 
-    def to_string(self):
-        return f"{self.algorithm}"
+    def to_dict(self) -> dict:
+        return {"algorithm": "Ed25519"}
 
 
-SUPPORTED_KEY_SPECS = [
+# in the order in which the panel offers them
+SUPPORTED_KEY_ALGORITHMS = [
     # Common; the first one is the default
-    ECDSAKeySpec(algorithm="ECDSA", curve="P-384", hash_algorithm="SHA-384"),
-    RSAKeySpec(algorithm="RSASSA-PKCS1-v1_5", key_size=2048, hash_algorithm="SHA-256"),
-    RSAKeySpec(algorithm="RSASSA-PKCS1-v1_5", key_size=4096, hash_algorithm="SHA-256"),
+    "ECDSA/P-384/SHA-384",
+    "RSASSA-PKCS1-v1_5/2048/SHA-256",
+    "RSASSA-PKCS1-v1_5/4096/SHA-256",
 
     # Other RSA
-    RSAKeySpec(algorithm="RSASSA-PKCS1-v1_5", key_size=2048, hash_algorithm="SHA-256"),
-    RSAKeySpec(algorithm="RSASSA-PKCS1-v1_5", key_size=3072, hash_algorithm="SHA-256"),
-    RSAKeySpec(algorithm="RSASSA-PKCS1-v1_5", key_size=3072, hash_algorithm="SHA-384"),
-    RSAKeySpec(algorithm="RSASSA-PKCS1-v1_5", key_size=4096, hash_algorithm="SHA-256"),
-    RSAKeySpec(algorithm="RSASSA-PKCS1-v1_5", key_size=4096, hash_algorithm="SHA-384"),
-    RSAKeySpec(algorithm="RSA-PSS", key_size=2048, hash_algorithm="SHA-256"),
-    RSAKeySpec(algorithm="RSA-PSS", key_size=3072, hash_algorithm="SHA-256"),
-    RSAKeySpec(algorithm="RSA-PSS", key_size=3072, hash_algorithm="SHA-384"),
-    RSAKeySpec(algorithm="RSA-PSS", key_size=4096, hash_algorithm="SHA-256"),
-    RSAKeySpec(algorithm="RSA-PSS", key_size=4096, hash_algorithm="SHA-384"),
+    "RSASSA-PKCS1-v1_5/3072/SHA-256",
+    "RSASSA-PKCS1-v1_5/3072/SHA-384",
+    "RSASSA-PKCS1-v1_5/4096/SHA-384",
+    "RSA-PSS/2048/SHA-256",
+    "RSA-PSS/3072/SHA-256",
+    "RSA-PSS/3072/SHA-384",
+    "RSA-PSS/4096/SHA-256",
+    "RSA-PSS/4096/SHA-384",
 
     # Other ECDSA
-    ECDSAKeySpec(algorithm="ECDSA", curve="P-256", hash_algorithm="SHA-256"),
-    ECDSAKeySpec(algorithm="ECDSA", curve="P-384", hash_algorithm="SHA-256"),
-    ECDSAKeySpec(algorithm="ECDSA", curve="P-384", hash_algorithm="SHA-384"),
-    ECDSAKeySpec(algorithm="ECDSA", curve="P-521", hash_algorithm="SHA-512"),
+    "ECDSA/P-256/SHA-256",
+    "ECDSA/P-384/SHA-256",
+    "ECDSA/P-521/SHA-512",
 
     # Ed25519
-    Ed25519KeySpec(algorithm="Ed25519"),
+    "Ed25519",
 ]
-
-SUPPORTED_KEY_SPECS_STR = list(map(lambda spec: spec.to_string(), SUPPORTED_KEY_SPECS))
-DEFAULT_KEY_ALGORITHM = SUPPORTED_KEY_SPECS_STR[0]
+DEFAULT_KEY_ALGORITHM = SUPPORTED_KEY_ALGORITHMS[0]

@@ -10,7 +10,7 @@ from .provisioner_store import load_provisioner
 from .settings import SETTING_BOOTSTRAP, get_setting
 from ..config import LOG_NAME, TINYPKI_MANAGED_PROVISIONER, TINYPKI_STEP_ADMIN_SUBJECT
 from ..dependencies import engine
-from ..stepapi.admin import AdminIdentity, StepAdminClient, issue_admin_identity
+from ..stepapi.admin import AdminIdentity, StepAdminClient, StepAdminError, issue_admin_identity
 
 logger = structlog.stdlib.get_logger(LOG_NAME)
 
@@ -33,6 +33,10 @@ async def issue_own_identity(validity: str = IDENTITY_VALIDITY) -> Optional[Admi
 async def verify_own_access() -> None:
     """Raises unless TinyPKI can still obtain a new admin certificate and use it."""
     identity = await issue_own_identity()
+
+    if not identity:
+        raise StepAdminError(500, "TinyPKI doesn't have its own provisioner any more.")
+
     await StepAdminClient(identity).get_provisioner(TINYPKI_MANAGED_PROVISIONER)
 
 
@@ -60,7 +64,11 @@ async def _turn_renewal_off() -> None:
         return
 
     client = await tinypki_admin_client()
-    provisioner = client and await client.get_provisioner(TINYPKI_MANAGED_PROVISIONER)
+
+    if not client:
+        return
+
+    provisioner = await client.get_provisioner(TINYPKI_MANAGED_PROVISIONER)
 
     if not provisioner or (provisioner.get("claims") or {}).get("disableRenewal"):
         return
@@ -78,7 +86,7 @@ async def keep_renewal_off() -> None:
     while True:
         try:
             return await _turn_renewal_off()
-        except Exception as e:  # noqa
+        except Exception as e:
             logger.warning("Unable to check that certificates can't be renewed in Step CA, retrying",
                            error=f"{e.__class__.__name__}: {e}")
             await asyncio.sleep(RETRY_SECONDS)

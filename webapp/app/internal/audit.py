@@ -6,14 +6,15 @@ strangers can't add anything: only what is done with a certificate, an invitatio
 import asyncio
 import json
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Optional
 
 import structlog
 from asgi_correlation_id import correlation_id
 from sqlalchemy import delete
-from sqlmodel import Session
+from sqlmodel import Session, col
 
+from .util import utc_now
 from ..config import LOG_NAME, TINYPKI_AUDIT_DAYS
 from ..dbmodels.tinypki import AuditEvent
 from ..dependencies import engine
@@ -30,7 +31,7 @@ def _store(event: str, by: Optional[str], client: Optional[str], details: dict) 
             session.add(AuditEvent(event=event, by=by, client=client, request_id=correlation_id.get(),
                                    details=json.loads(json.dumps(details, default=str))))
             session.commit()
-    except Exception as e:  # noqa
+    except Exception as e:
         # it has happened already, and is in the log
         logger.exception("Unable to store an audit event", audit_event=event, exc_info=e)
 
@@ -74,7 +75,7 @@ async def audit_hourly(key: tuple, event: str, *, by: Optional[str] = None, clie
 def _prune() -> None:
     with Session(engine) as session:
         session.execute(delete(AuditEvent).where(
-            AuditEvent.time < datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=TINYPKI_AUDIT_DAYS)))
+            col(AuditEvent.time) < utc_now() - timedelta(days=TINYPKI_AUDIT_DAYS)))
         session.commit()
 
 
@@ -83,6 +84,6 @@ async def keep_audit_short() -> None:
         try:
             await asyncio.to_thread(_prune)
             await asyncio.sleep(PRUNE_SECONDS)
-        except Exception as e:  # noqa
+        except Exception as e:
             logger.warning("Unable to delete old audit events, retrying", error=f"{e.__class__.__name__}: {e}")
             await asyncio.sleep(RETRY_SECONDS)

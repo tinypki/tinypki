@@ -4,7 +4,7 @@ from typing import Annotated, Optional
 import jmespath
 from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlmodel import Session, select
+from sqlmodel import Session, select, col
 
 from ..dbmodels.tinypki import Account, EnrollmentKind, IdentityProvider, InvitationStatus, ProviderKind, TinyInvitation
 from ..dependencies import get_session
@@ -12,12 +12,13 @@ from ..internal.audit import audit
 from ..internal.account_revocation import REVOCATION_ERRORS, revoke_account_certificates, split_by_panel_access
 from ..internal.api_examples import errors, examples
 from ..internal.enrollment import (begin_sign_in, find_enrollment, finish_sign_in, get_enrollment, self_service_blueprints,
-                                   start_enrollment, utc_now)
+                                   start_enrollment)
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.features import SIGN_IN, check_enrollment_enabled, check_kind_enabled, needs_any
 from ..internal.identity import ATTRIBUTE_NAME, Profile, encrypt_client_secret, redirect_uri
 from ..internal.gateway import check_not_in_groups, forget_decisions
 from ..internal.invitation_logic import delete_invitation
+from ..internal.util import utc_now
 from ..internal.self_service import cancel_pending
 from ..internal.validators import NonEmptyStr
 
@@ -140,7 +141,7 @@ def _get_provider(session: Session, name: str) -> IdentityProvider:
     return provider
 
 
-def _save(session: Session, provider: IdentityProvider, body: ProviderUpdateRequest, request: Request) -> IdentityProvider:
+def _save(session: Session, provider: IdentityProvider, body: ProviderUpdateRequest, request: Request) -> ProviderOut:
     for key, value in body.model_dump(exclude={"name", "client_secret"}).items():
         setattr(provider, key, value)
 
@@ -151,14 +152,14 @@ def _save(session: Session, provider: IdentityProvider, body: ProviderUpdateRequ
     session.commit()
     session.refresh(provider)
     audit("Identity provider saved", name=provider.name, by=request.state.auth_client_cert["identity"])
-    return provider
+    return ProviderOut.model_validate(provider)
 
 
 @router.get("/api/identity-providers", summary="List identity providers")
 def route_api_list_identity_providers(session: Session = Depends(get_session)) -> ListProvidersResponse:
     """Services that collaborators can sign in with to get a certificate. They never give access to the panel by themselves."""
-    return ListProvidersResponse(redirect_uri=redirect_uri(), providers=list(session.exec(
-        select(IdentityProvider).order_by(IdentityProvider.name)).all()))
+    return ListProvidersResponse(redirect_uri=redirect_uri(), providers=[
+        ProviderOut.model_validate(p) for p in session.exec(select(IdentityProvider).order_by(IdentityProvider.name)).all()])
 
 
 @router.post("/api/identity-providers", status_code=201, summary="Add an identity provider",
@@ -198,9 +199,9 @@ class ProviderUsage(BaseModel):
 
 def _pending_invitations(session: Session, name: str) -> list[int]:
     pending = session.exec(select(TinyInvitation).where(
-        TinyInvitation.status.in_([InvitationStatus.CREATED, InvitationStatus.OPENED]),
-        TinyInvitation.expires_at > utc_now(), TinyInvitation.sign_in.is_not(None))).all()
-    return [i.id for i in pending if i.sign_in["provider"] == name]
+        col(TinyInvitation.status).in_([InvitationStatus.CREATED, InvitationStatus.OPENED]),
+        TinyInvitation.expires_at > utc_now(), col(TinyInvitation.sign_in).is_not(None))).all()
+    return [i.id for i in pending if i.sign_in and i.sign_in["provider"] == name]
 
 
 def _account_ids(session: Session, name: str) -> list[int]:
@@ -253,11 +254,9 @@ async def route_api_delete_identity_provider(
     invitations = _pending_invitations(session, name)
 
     for invitation_id in invitations:
-        try:
-            await delete_invitation(session, invitation_id)
-        except TinyPKIError:
-            # redeemed in the meantime
-            pass
+        # it may have been redeemed in the meantime
+        with suppress(TinyPKIError):
+            delete_invitation(session, invitation_id)
 
     revoked = await revoke_account_certificates(session, account_ids, except_panel_users=True) if revoke_certificates else []
 
@@ -302,8 +301,9 @@ class TestResultResponse(BaseModel):
 def route_api_identity_provider_test(request: Request, session: Session = Depends(get_session)) -> TestResultResponse:
     """Of the one made in the same browser."""
     enrollment = get_enrollment(session, request, EnrollmentKind.TEST)
-    return TestResultResponse(provider=enrollment.provider_name, error=enrollment.error, profile=enrollment.profile,
-                              data=enrollment.raw)
+    return TestResultResponse(
+        provider=enrollment.provider_name or "", error=enrollment.error, data=enrollment.raw,
+        profile=Profile(**enrollment.profile) if enrollment.profile else None)
 
 
 @router.get("/api/identity-provider-test/callback", summary="Where the portal passes on the provider's answer to a test",

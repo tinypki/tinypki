@@ -560,7 +560,9 @@ configs:
     # TinyPKI issues the certificate (server.pem holds the chain and the key); Caddy reloads it when it's renewed
     content: |
       set -eu
-      export PROXY_AUTH_TOKEN="$$(cat /run/secrets/proxy/proxy_auth_token)"
+      # apart from "export", which would hide that there is no such file
+      PROXY_AUTH_TOKEN="$$(cat /run/secrets/proxy/proxy_auth_token)"
+      export PROXY_AUTH_TOKEN
       config="--config /etc/caddy/Caddyfile --adapter caddyfile"
       until [ -s /run/tinypki/admin/server.pem ]; do
         echo "Waiting for TinyPKI to issue the certificate (after bootstrap)"
@@ -738,7 +740,9 @@ configs:
     # Caddy reloads the certificate from TinyPKI, or the wildcard one, when it's renewed
     content: |
       set -eu
-      export PROXY_AUTH_TOKEN="$$(cat /run/secrets/proxy/proxy_auth_token)"
+      # apart from "export", which would hide that there is no such file
+      PROXY_AUTH_TOKEN="$$(cat /run/secrets/proxy/proxy_auth_token)"
+      export PROXY_AUTH_TOKEN
       config="--config /etc/caddy/Caddyfile --adapter caddyfile"
       # an empty line in the Caddyfile unless it's turned on
       case "$$(echo "$$TINYPKI_PORTAL_HSTS" | tr A-Z a-z)" in
@@ -886,7 +890,9 @@ configs:
     # service-*.pem) change. If it can't start with them, it starts without, and they come back once they work
     content: |
       set -eu
-      export PROXY_AUTH_TOKEN="$$(cat /run/secrets/proxy/proxy_auth_token)"
+      # apart from "export", which would hide that there is no such file
+      PROXY_AUTH_TOKEN="$$(cat /run/secrets/proxy/proxy_auth_token)"
+      export PROXY_AUTH_TOKEN
       config="--config /etc/caddy/Caddyfile --adapter caddyfile"
       . /usr/local/lib/tinypki/public-acme
       until [ -s /run/tinypki/gateway/roots.pem ] && [ -s /run/tinypki/gateway/intermediates.pem ]; do
@@ -962,7 +968,8 @@ configs:
       umask 077
       stamp=$$(date -u +%Y%m%dT%H%M%SZ)
       work=$$(mktemp -d)
-      export PGHOST=db PGUSER=postgres PGPASSWORD="$$(cat /data/secrets/db/postgres_password)"
+      PGPASSWORD="$$(cat /data/secrets/db/postgres_password)"
+      export PGHOST=db PGUSER=postgres PGPASSWORD
       pg_dump -Fc -d stepca -f "$$work/stepca.dump"
       pg_dump -Fc -d tinypki -f "$$work/tinypki.dump"
       tar -C /data -cf "$$work/volumes.tar" secrets step
@@ -991,7 +998,8 @@ configs:
       ln -s /data/secrets/db /run/secrets/db
       docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 &
       until pg_isready -q -h 127.0.0.1 -U postgres; do sleep 1; done
-      export PGHOST=127.0.0.1 PGUSER=postgres PGPASSWORD="$$(cat /data/secrets/db/postgres_password)"
+      PGPASSWORD="$$(cat /data/secrets/db/postgres_password)"
+      export PGHOST=127.0.0.1 PGUSER=postgres PGPASSWORD
       pg_restore --clean --if-exists --single-transaction -d stepca "$$work/stepca.dump"
       pg_restore --clean --if-exists --single-transaction -d tinypki "$$work/tinypki.dump"
       echo "Restored the stepca and tinypki databases"

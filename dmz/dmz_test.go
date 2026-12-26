@@ -244,6 +244,10 @@ func TestIncorrectInput(t *testing.T) {
 			t.Errorf("%s %.80s: %d %s", c.path, c.body, w.Code, w.Body)
 		}
 	}
+	// in the webapp's own format, which the portal shows
+	if w := send(h, "POST", "/public/api/redeem/server-side", `{"token": "x"}`); w.Body.String() != `{"error":{"code":"INVALID_TOKEN","message":"Invalid token."}}`+"\n" {
+		t.Errorf("incorrect token: %s", w.Body)
+	}
 	for _, query := range []string{"provider=a&provider=b", "provider=", "provider=%00", "provider=%ff", "provider=%", "choose_account=1", "provider=a;b=c"} {
 		if w := send(h, "GET", "/public/api/redeem/sign-in?"+query, ""); w.Code != 422 {
 			t.Errorf("sign-in?%s: %d", query, w.Code)

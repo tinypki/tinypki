@@ -108,7 +108,7 @@ def check_invitation_enabled(session: Session, invitation: TinyInvitation) -> No
     if invitation.self_service:
         check_any_enabled(Feature.SELF_SERVICE)
         account = session.get(Account, invitation.account_id)
-        check_provider_enabled(session, account and account.provider_name)
+        check_provider_enabled(session, account.provider_name if account else None)
     else:
         check_any_enabled(Feature.INVITATIONS)
         check_provider_enabled(session, (invitation.sign_in or {}).get("provider"))

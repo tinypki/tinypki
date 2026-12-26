@@ -2,6 +2,7 @@ import re
 from decimal import Decimal
 
 # Go's units, and days and years, which Step CA doesn't know
+_HOURS = {"y": 365 * 24, "d": 24}
 _UNITS = {
     "y":  365 * 24 * 3600,
     "d":  24 * 3600,
@@ -38,10 +39,10 @@ def parse_duration(s: str) -> float:
 def to_go_duration(s: str) -> str:
     """The same duration for Step CA, with days and years as hours: "90d" -> "2160h". Others stay as they are."""
     def convert(match: re.Match) -> str:
-        if match[2] not in ("d", "y"):
+        if match[2] not in _HOURS:
             return match[0]
 
-        hours = Decimal(match[1]) * (_UNITS[match[2]] // 3600)
+        hours = Decimal(match[1]) * _HOURS[match[2]]
         return f"{hours.normalize():f}h"
 
     return re.sub(_PART, convert, s)

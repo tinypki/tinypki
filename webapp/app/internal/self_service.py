@@ -13,7 +13,7 @@ from typing import Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlmodel import Session, func, or_, select
+from sqlmodel import Session, func, or_, select, col
 
 from .admins import certificates_by_identity, invitation_names
 from .exc import TinyPKIError, TinyPKIErrorReason
@@ -207,27 +207,28 @@ def lock_account(session: Session, profile: Profile, provider_name: str, now: da
 
 def account_certificates(session: Session, account_ids: list[int], now: datetime) -> dict[int, list[Certificate]]:
     """Valid certificates of accounts, however they got them. Newest first."""
-    out = {i: [] for i in account_ids}
+    out: dict[int, list[Certificate]] = {i: [] for i in account_ids}
 
     for account_id, cert in session.exec(
             select(TinyInvitation.account_id, Certificate)
-            .join(Certificate, Certificate.serial_no == TinyInvitation.serial_no)
-            .outerjoin(Revocation, Revocation.serial_no == Certificate.serial_no)
-            .where(TinyInvitation.account_id.in_(account_ids), Revocation.serial_no.is_(None),
+            .join(Certificate, col(Certificate.serial_no) == TinyInvitation.serial_no)
+            .outerjoin(Revocation, col(Revocation.serial_no) == Certificate.serial_no)
+            .where(col(TinyInvitation.account_id).in_(account_ids), col(Revocation.serial_no).is_(None),
                    Certificate.time_not_after > now)
-            .order_by(Certificate.time_not_before.desc())).all():
-        out[account_id].append(cert)
+            .order_by(col(Certificate.time_not_before).desc())).all():
+        if account_id is not None:
+            out[account_id].append(cert)
 
     return out
 
 
 def cancel_pending(session: Session, account_id: int, *, blueprint_name: Optional[str] = None, commit: bool = True) -> None:
     """Certificates that the account was about to get on its own."""
-    query = update(TinyInvitation).where(TinyInvitation.account_id == account_id, TinyInvitation.self_service,
-                                         TinyInvitation.status.in_(_NOT_REDEEMED))
+    query = update(TinyInvitation).where(col(TinyInvitation.account_id) == account_id, col(TinyInvitation.self_service),
+                                         col(TinyInvitation.status).in_(_NOT_REDEEMED))
 
     if blueprint_name is not None:
-        query = query.where(TinyInvitation.blueprint_name == blueprint_name)
+        query = query.where(col(TinyInvitation.blueprint_name) == blueprint_name)
 
     session.exec(query.values(status=InvitationStatus.DELETED))
 
@@ -242,16 +243,16 @@ def check_available(session: Session, account: Optional[Account], blueprint_name
 
     if account:
         mine = session.exec(
-            select(TinyInvitation.serial_no, TinyInvitation.status, Certificate.time_not_after, Revocation.serial_no)
-            .outerjoin(Certificate, Certificate.serial_no == TinyInvitation.serial_no)
-            .outerjoin(Revocation, Revocation.serial_no == TinyInvitation.serial_no)
+            select(col(Certificate.time_not_after), col(Revocation.serial_no)).select_from(TinyInvitation)
+            .outerjoin(Certificate, col(Certificate.serial_no) == TinyInvitation.serial_no)
+            .outerjoin(Revocation, col(Revocation.serial_no) == TinyInvitation.serial_no)
             .where(TinyInvitation.account_id == account_id, TinyInvitation.blueprint_name == blueprint_name,
                    TinyInvitation.self_service,
                    or_(TinyInvitation.status == InvitationStatus.ISSUED,
                        # being issued right now
-                       (TinyInvitation.status == InvitationStatus.LOCKED) & (TinyInvitation.expires_at > now)))).all()
+                       (col(TinyInvitation.status) == InvitationStatus.LOCKED) & (TinyInvitation.expires_at > now)))).all()
         # one that isn't in the index yet was issued a moment ago
-        count = sum(1 for _, _, until, revoked in mine if not revoked and (until is None or until > now))
+        count = sum(1 for until, revoked in mine if not revoked and (until is None or until > now))
 
         if count >= settings.max_certificates:
             raise TinyPKIError(400, TinyPKIErrorReason.CERTIFICATE_LIMIT)
@@ -263,16 +264,16 @@ def check_available(session: Session, account: Optional[Account], blueprint_name
                                                                               include_common_names=True).values()
                     for c in certs}
     own = set(session.exec(select(TinyInvitation.serial_no).where(
-        TinyInvitation.serial_no.in_(certificates), TinyInvitation.account_id == account_id)).all()) if account else set()
+        col(TinyInvitation.serial_no).in_(certificates), TinyInvitation.account_id == account_id)).all()) if account else set()
 
     if certificates - own:
         raise TinyPKIError(409, TinyPKIErrorReason.NAME_TAKEN)
 
     pending = session.exec(select(TinyInvitation).where(
-        or_(TinyInvitation.status.in_([*_NOT_REDEEMED, InvitationStatus.LOCKED]),
+        or_(col(TinyInvitation.status).in_([*_NOT_REDEEMED, InvitationStatus.LOCKED]),
             # issued a moment ago and not in the index yet, so it wasn't among the certificates above
-            (TinyInvitation.status == InvitationStatus.ISSUED)
-            & TinyInvitation.serial_no.not_in(select(Certificate.serial_no))),
+            (col(TinyInvitation.status) == InvitationStatus.ISSUED)
+            & col(TinyInvitation.serial_no).not_in(select(Certificate.serial_no))),
         TinyInvitation.expires_at > now)).all()
 
     for invitation in pending:

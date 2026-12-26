@@ -111,7 +111,7 @@ def certificate_facts(session: Session, indexed: Certificate) -> Facts:
         provisioner=indexed.provisioner_name,
         blueprint=invitation.blueprint_name if invitation else None,
         # another service may have got the provider's name since
-        identity_provider=provider.name if provider and provider_issuer(provider) == account.issuer else None,
+        identity_provider=provider.name if provider and account and provider_issuer(provider) == account.issuer else None,
     )
 
 
@@ -217,9 +217,12 @@ class _Cache:
         return self.configuration, indexer.generation
 
     def get(self, key: tuple[str, bytes]) -> Optional[Grant]:
-        until, generation, grant = self._grants.get(key, (0, (), None))
-        return grant if time.monotonic() < until and generation == self.generation() and time.time() <= grant.not_after \
-            else None
+        if key not in self._grants:
+            return None
+
+        until, generation, grant = self._grants[key]
+        is_current = time.monotonic() < until and generation == self.generation() and time.time() <= grant.not_after
+        return grant if is_current else None
 
     def put(self, key: tuple[str, bytes], generation: tuple, grant: Grant) -> None:
         if len(self._grants) >= CACHE_SIZE:

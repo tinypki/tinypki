@@ -6,7 +6,7 @@ changed by anyone else, with whatever tool, is noticed too.
 """
 import json
 import re
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 from cryptography import x509
 
@@ -57,7 +57,7 @@ _USAGES = re.compile(r'^\t"extKeyUsage": \[(.*)]', re.M)
 def recognize(template: str) -> Optional[tuple[str, dict]]:
     """(source of the subject, settings) of a template made by render(); None for any other."""
     try:
-        settings = {field: json.loads(match[1]) if (match := pattern.search(template)) else None
+        settings: dict[str, Any] = {field: json.loads(match[1]) if (match := pattern.search(template)) else None
                     for field, pattern in _PATTERNS.items()}
     except ValueError:
         return None

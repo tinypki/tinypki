@@ -1,3 +1,4 @@
 /build/
 /tinypki.egg-info/
 /swagger-ui/node_modules/
+/tests/

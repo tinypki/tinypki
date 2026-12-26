@@ -1,11 +1,11 @@
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Annotated
 
 import psycopg2
-from fastapi import APIRouter, Depends, HTTPException, Path, Request
+from fastapi import APIRouter, Depends, Path, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, select
+from sqlmodel import Session, select, col
 
 from ..config import TINYPKI_MANAGED_PROVISIONER
 from ..dbmodels.tinypki import TinyJWKProvisioner
@@ -13,10 +13,11 @@ from ..dependencies import get_session
 from ..internal.audit import audit
 from ..internal.admins import check_not_last_sign_in_provisioner, set_sign_in
 from ..internal.api_examples import errors
-from ..internal.exc import ProvisionerNotFound, TinyPKIError, TinyPKIErrorReason
+from ..internal.exc import ProvisionerNotFound, TinyPKIError, TinyPKIErrorReason, WrongProvisionerPassword
 from ..internal.gateway import forget_decisions
 from ..internal.provisioner_store import save_provisioner
 from ..internal.validators import NonEmptyStr
+from ..internal.util import utc_now
 from ..stepapi.provisioner import get_provisioner_jwk
 
 router = APIRouter()
@@ -43,9 +44,8 @@ class ProvisionerCreateRequest(BaseModel):
 
 @router.get("/api/provisioners", summary="List registered JWK provisioners")
 def route_api_list_provisioners(session: Session = Depends(get_session)) -> ListProvisionersResponse:
-    return ListProvisionersResponse(provisioners=list(session.exec(
-        select(TinyJWKProvisioner).order_by(TinyJWKProvisioner.name)
-    ).all()))
+    return ListProvisionersResponse(provisioners=[
+        ProvisionerOut.model_validate(p) for p in session.exec(select(TinyJWKProvisioner).order_by(TinyJWKProvisioner.name)).all()])
 
 
 @router.post("/api/provisioners", status_code=201, summary="Register a JWK provisioner", responses=errors(
@@ -63,7 +63,7 @@ async def route_api_create_provisioner(
     """
     try:
         provisioner = await get_provisioner_jwk(body.name, password=body.password)
-    except (ProvisionerNotFound, HTTPException, KeyError):
+    except (ProvisionerNotFound, WrongProvisionerPassword, KeyError):
         # no such provisioner, wrong password, or Step CA doesn't publish its encrypted key
         raise TinyPKIError(400, TinyPKIErrorReason.PROVISIONER_FAILED_LOGIN)
 
@@ -72,11 +72,7 @@ async def route_api_create_provisioner(
     except IntegrityError:
         raise TinyPKIError(409, TinyPKIErrorReason.PROVISIONER_ALREADY_EXISTS)
 
-    return session.get_one(TinyJWKProvisioner, body.name)
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return ProvisionerOut.model_validate(session.get_one(TinyJWKProvisioner, body.name))
 
 
 _NAME = Path(examples=["office"])
@@ -104,7 +100,7 @@ def route_api_set_sign_in(name: Annotated[str, _NAME], body: SignInRequest, requ
     if not provisioner:
         raise TinyPKIError(404, TinyPKIErrorReason.OBJECT_NOT_FOUND)
 
-    set_sign_in(session, provisioner, body.allowed, _now())
+    set_sign_in(session, provisioner, body.allowed, utc_now())
     forget_decisions()
     audit("Signing in with a provisioner's certificates changed", name=name, allowed=body.allowed,
           by=request.state.auth_client_cert["identity"])
@@ -128,14 +124,14 @@ def route_api_delete_provisioner(name: Annotated[str, _NAME], session: Session =
         raise TinyPKIError(404, TinyPKIErrorReason.OBJECT_NOT_FOUND)
 
     if provisioner.allows_sign_in:
-        check_not_last_sign_in_provisioner(session, name, _now())
+        check_not_last_sign_in_provisioner(session, name, utc_now())
 
     try:
         session.delete(provisioner)
         session.flush()
 
         if provisioner.is_default:
-            others = session.exec(select(TinyJWKProvisioner).order_by(TinyJWKProvisioner.registered_at)).all()
+            others = session.exec(select(TinyJWKProvisioner).order_by(col(TinyJWKProvisioner.registered_at))).all()
             successor = next((p for p in others if p.name == TINYPKI_MANAGED_PROVISIONER), others[0] if others else None)
 
             if successor:

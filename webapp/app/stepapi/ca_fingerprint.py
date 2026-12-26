@@ -84,10 +84,8 @@ async def get_step_ca_verify() -> ssl.SSLContext:
     if _context is not None:
         return _context
 
-    fingerprint = STEPCA_FINGERPRINT or await asyncio.to_thread(_stored_fingerprint)
-
-    if not fingerprint:
-        fingerprint = await _pin_on_first_use()
+    pinned: Optional[str] = STEPCA_FINGERPRINT or await asyncio.to_thread(_stored_fingerprint)
+    fingerprint = pinned or await _pin_on_first_use()
 
     root_pem = await _fetch_root(fingerprint)
     context = ssl.create_default_context(cadata=root_pem)
@@ -99,6 +97,7 @@ async def get_step_ca_verify() -> ssl.SSLContext:
 
 async def get_step_ca_root_pem() -> str:
     await get_step_ca_verify()
+    assert _root_pem
     return _root_pem
 
 
@@ -110,7 +109,7 @@ async def write_ca_bundle(directory: str) -> None:
     import os
 
     context = await get_step_ca_verify()
-    files = {"root.pem": _root_pem}
+    files = {"root.pem": await get_step_ca_root_pem()}
 
     async with httpx.AsyncClient(verify=context, timeout=10) as client:
         for name, path in (("roots.pem", "/roots.pem"), ("intermediates.pem", "/intermediates.pem")):

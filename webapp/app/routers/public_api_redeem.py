@@ -1,33 +1,27 @@
-from typing import Annotated, List, Literal, Optional
+import base64
+from typing import Annotated, Literal, Optional
 
-from cryptography import x509
-from cryptography.hazmat.primitives._serialization import Encoding
+from cryptography.hazmat.primitives.serialization import Encoding
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import update
 from sqlmodel import Session
 
 from ..config import TINYPKI_ADMIN_URL, TINYPKI_REDEEM_RATE_LIMIT
-from ..dbmodels.tinypki import EnrollmentKind, TinyInvitation, KeygenFlow, InvitationStatus
-from ..indexer import indexer
-from ..internal.api_examples import (CERT_PEM, CSR_PEM, INTERMEDIATE_PEM, PKCS12, REDEEM_CODE, REDEEM_TOKEN,
-                                     detail_errors, errors)
-from ..internal.duration import to_go_duration
+from ..dbmodels.tinypki import EnrollmentKind, TinyInvitation, KeygenFlow
+from ..internal.api_examples import (CERT_PEM, CSR_PEM, INTERMEDIATE_PEM, PKCS12, REDEEM_CODE, REDEEM_TOKEN, errors)
 from ..internal.enrollment import (TEST_STATE, Step, begin_sign_in, check_verification_code, complete_invitation, complete_self_service,
                                    end_enrollment, enrollment_invitation, enrollment_profile, find_enrollment, finish_sign_in,
                                    get_enrollment, invitation_steps, is_code_confirmed, is_test_under_way, needs_enrollment,
                                    self_service_blueprints, self_service_offers, send_verification_code, start_enrollment)
-from ..internal.exc import RedeemRequestError, TinyPKIError, TinyPKIErrorReason
+from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.features import (DISABLED, SIGN_IN, Feature, check_any_enabled, check_enrollment_enabled, check_invitation_enabled,
                                  check_provider_enabled, enabled_providers, needs_any)
-from ..internal.invitation_logic import check_invitation_names
 from ..internal.key_spec import KeySpec
 from ..internal.portal import off_the_loop
 from ..internal.rate_limit import RateLimit
 from ..internal.redeem_helpers import make_pkcs12_password
-from ..internal.redeem_logic import lock_invitation, decrypt_invitation_jwk_provisioner, \
-    create_api_redeem_token, find_invitation, do_redeem_code, read_api_redeem_token, redeeming
-from ..stepapi.sign import sign_cert, CSR
+from ..internal.redeem_logic import (RedeemRequest, create_api_redeem_token, find_invitation, read_api_redeem_token,
+                                     redeem_with_csr, redeem_with_generated_key)
 
 # every step of redeeming; the codes are too long to guess, the limit keeps the load of trying down
 router = APIRouter(dependencies=[Depends(needs_any(Feature.INVITATIONS, *SIGN_IN)), Depends(RateLimit(TINYPKI_REDEEM_RATE_LIMIT))],
@@ -41,8 +35,8 @@ progress_router = APIRouter(dependencies=[Depends(RateLimit(TINYPKI_REDEEM_RATE_
 
 
 def _errors(message: str) -> dict:
-    return errors((400, (TinyPKIErrorReason.INVALID_REQUEST, message)), (500, TinyPKIErrorReason.CERT_ISSUANCE_ERROR)) \
-        | detail_errors((401, "Invalid token."))
+    return errors((400, (TinyPKIErrorReason.INVALID_REQUEST, message)), (401, TinyPKIErrorReason.INVALID_TOKEN),
+                  (401, TinyPKIErrorReason.TOKEN_EXPIRED), (500, TinyPKIErrorReason.CERT_ISSUANCE_ERROR))
 
 
 class RedeemInitRequestData(BaseModel):
@@ -141,36 +135,22 @@ async def route_public_api_redeem_init(
 
 def _begin_redeeming(invitation: TinyInvitation, account_id: Optional[int] = None,
                      code_confirmed: bool = False) -> RedeemInitResponseData:
-    out = {
-        "requirements": {
-            "keygen_flow": invitation.blueprint.keygen_flow.name,
-            "key_algorithm": invitation.blueprint.key_algorithm,
-            "key_spec": KeySpec.from_string(invitation.blueprint.key_algorithm).to_dict(),
-            "cn": invitation.subject_common_name,
-            "sans": invitation.subject_alt_names,
-            "not_after": invitation.not_after,
-        }
-    }
+    blueprint = invitation.blueprint
+    password = make_pkcs12_password(length=16) if blueprint.keygen_flow is KeygenFlow.SERVER_SIDE else None
+    request = RedeemRequest(invitation.redeem_code_hash, account_id, code_confirmed, password)
 
-    if invitation.blueprint.keygen_flow == KeygenFlow.SERVER_SIDE:
-        pkcs12_password = make_pkcs12_password(length=16)
-        token = create_api_redeem_token(invitation, "invite-redeem-server-side", pkcs12_password, account_id, code_confirmed)
-
-        out.update({
-            "pkcs12_password": pkcs12_password,
-            "token": token
-        })
-        return RedeemInitResponseData(**out)
-    elif invitation.blueprint.keygen_flow == KeygenFlow.CLIENT_SIDE:
-        token = create_api_redeem_token(invitation, "invite-redeem-client-side", account_id=account_id,
-                                        code_confirmed=code_confirmed)
-
-        out.update({
-            "token": token
-        })
-        return RedeemInitResponseData(**out)
-    else:
-        raise ValueError("Unsupported KeygenFlow type: " + invitation.blueprint.keygen_flow.name)
+    return RedeemInitResponseData(
+        requirements=RedeemInitRequirements(
+            keygen_flow=blueprint.keygen_flow.name,
+            key_algorithm=blueprint.key_algorithm,
+            key_spec=KeySpec.from_string(blueprint.key_algorithm).to_dict(),
+            cn=invitation.subject_common_name,
+            sans=invitation.subject_alt_names,
+            not_after=invitation.not_after,
+        ),
+        pkcs12_password=password,
+        token=create_api_redeem_token(request, blueprint.keygen_flow),
+    )
 
 
 class RedeemClientSideResponseData(BaseModel):
@@ -191,56 +171,9 @@ async def route_public_api_redeem_client_side(
         data: RedeemWithCSRRequestData,
         session: Session
 ):
-    claims = read_api_redeem_token(session, data.token, "invite-redeem-client-side")
-    their_redeem_code_hash = claims["redeem_code_hash"]
-
-    invitation = lock_invitation(session, redeem_code_hash=their_redeem_code_hash, account_id=claims.get("account_id"),
-                                 code_confirmed=claims.get("code_confirmed") is True)
-
-    with redeeming(session, invitation):
-        if invitation.blueprint.keygen_flow != KeygenFlow.CLIENT_SIDE:
-            raise RedeemRequestError("This invitation's key is generated on the server. Enter the code again to "
-                                     "start over.")
-
-        provisioner = decrypt_invitation_jwk_provisioner(invitation)
-
-        await check_invitation_names(session, invitation.subject_common_name, invitation.subject_alt_names,
-                                     invitation.grants_role)
-
-        # a CSR that doesn't fit is refused (400) and the invitation can be redeemed again
-        csr = CSR.from_pem(
-            data.csr,
-            required_cn=invitation.subject_common_name,
-            required_sans=invitation.subject_alt_names,
-            required_key_algorithm=invitation.blueprint.key_algorithm
-        )
-        sign_res = await sign_cert(
-            provisioner=provisioner,
-            csr_pem=csr.csr_pem_bytes.decode("ascii"),
-            cn=invitation.subject_common_name,
-            sans=invitation.subject_alt_names,
-            not_before=invitation.blueprint.not_before,
-            not_after=to_go_duration(invitation.not_after),
-            template_data=dict()
-        )
-        cert: x509.Certificate = sign_res["cert"]
-        cert_chain: List[x509.Certificate] = sign_res["chain"]
-
-        if cert.serial_number != cert_chain[0].serial_number:
-            raise RuntimeError("Sanity check failed: the certificate chain returned by the CA does not contain "
-                               "the leaf certificate on the first position.")
-
-    session.exec(
-        update(TinyInvitation)
-        .where(TinyInvitation.redeem_code_hash == invitation.redeem_code_hash)
-        .values(status=InvitationStatus.ISSUED, serial_no=str(cert.serial_number), keygen_flow=KeygenFlow.CLIENT_SIDE)
-    )
-    session.commit()
-    await indexer.index_issued(str(cert.serial_number))
-
-    return {
-        "certChain": "\n".join(cert.public_bytes(Encoding.PEM).strip().decode("ascii") for cert in cert_chain)
-    }
+    request = read_api_redeem_token(session, data.token, KeygenFlow.CLIENT_SIDE)
+    chain = await redeem_with_csr(session, request, data.csr)
+    return RedeemClientSideResponseData(certChain="\n".join(c.public_bytes(Encoding.PEM).strip().decode("ascii") for c in chain))
 
 
 class RedeemServerSideResponseData(BaseModel):
@@ -264,20 +197,9 @@ async def route_public_api_redeem_server_side(
         data: RedeemServerSideRequestData,
         session: Session,
 ):
-    claims = read_api_redeem_token(session, data.token, "invite-redeem-server-side")
-    their_redeem_code_hash = claims["redeem_code_hash"]
-    pkcs12_password = claims["pkcs12_password"]
-
-    res = await do_redeem_code(
-        session=session,
-        their_redeem_code_hash=their_redeem_code_hash,
-        pkcs12_password=pkcs12_password,
-        account_id=claims.get("account_id"),
-        code_confirmed=claims.get("code_confirmed") is True)
-
-    return {
-        "pkcs12B64": res["private"]["pkcs12_b64"],
-    }
+    request = read_api_redeem_token(session, data.token, KeygenFlow.SERVER_SIDE)
+    pkcs12 = await redeem_with_generated_key(session, request)
+    return RedeemServerSideResponseData(pkcs12B64=base64.b64encode(pkcs12).decode("ascii"))
 
 
 # --- identity providers and one-time codes; the progress belongs to the browser that has the session cookie ---
@@ -353,7 +275,7 @@ async def route_public_api_callback(
     """The redirect URI to register at identity providers."""
     if (state or "").startswith(TEST_STATE):
         # an administrator's test, whose cookie belongs to the panel. Nobody else is told where the panel is
-        if not is_test_under_way(session, state):
+        if not is_test_under_way(session, state or ""):
             return Response(status_code=303, headers={"Location": "/access?sign-in=expired"})
 
         return Response(status_code=303, headers={

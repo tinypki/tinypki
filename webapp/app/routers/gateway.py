@@ -1,7 +1,7 @@
 """What the reverse proxy asks about every request to a service behind it. It can't be reached from outside."""
 from html import escape
 import hashlib
-from typing import Optional
+from typing import Any, Optional
 
 from cryptography import x509
 
@@ -98,7 +98,7 @@ async def route_gateway_authorize(request: Request, hostname: Optional[str] = Qu
 
         grant, is_new = await authorize(hostname or "", cert_der)
     except TinyPKIError as e:
-        who = {"identity": e.facts.name, "serial_no": e.facts.serial_no, "trusted_provisioner": e.decision.trusted} \
+        who: dict[str, Any] = {"identity": e.facts.name, "serial_no": e.facts.serial_no, "trusted_provisioner": e.decision.trusted} \
             if isinstance(e, AccessRefused) else {}
         app_logger.warning("Access to a service refused", hostname=hostname, reason=e.reason.name, client=client, **who)
 

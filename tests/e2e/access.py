@@ -1,0 +1,1230 @@
+"""
+A bundle with its own CA name whose Caddy uses TINYPKI_PUBLIC_ACME (Step CA's ACME stands in for a public one); ACME published
+at the panel's address; certificates without access to the panel; operators; identity providers, self-service, one-time codes
+and blocked accounts, against mock_services.py.
+"""
+import hashlib
+import http.client
+import ipaddress
+import json
+import os
+import re
+import shutil
+import socket
+import ssl
+import time
+import urllib.error
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+
+from browser import Browser, at_once
+from common import (ACCESS_ADMIN_HOST, ACCESS_ADMIN_PORT, ACCESS_HOST, ACCESS_HTTPS_PORT, ACCESS_HTTP_PORT, ACCESS_PROJECT,
+                    ACCESS_SERVICES_PORT, ACME_CLIENT, ACME_CLIENT_HOST, ACME_CLIENT_PORT, CADDY_IMAGE, Certificate, ECHO,
+                    FLOOD, Http, MOCK, MOCK_HOST, MOCK_PORT, ROOT, SERVICE_HOST, SERVICE_TLS_HOST, Scenario, TinyPKI, VERSION,
+                    check, check_gateway, invitation_code, log, new_csr, no_answer, openssl, redeem_client_side, redirected,
+                    run, serial_of, server_cert, step, wait_until)
+
+MOCK_URL = f"https://{MOCK_HOST}:{MOCK_PORT}"
+GITHUB = {"kind": "OAUTH2", "client_id": "tinypki", "client_secret": "e2e:secret/+", "scopes": "read:user",
+          "authorization_url": f"{MOCK_URL}/github/authorize", "token_url": f"{MOCK_URL}/github/token",
+          "data_urls": {n: f"{MOCK_URL}/github/api/{n}" for n in ("user", "emails", "orgs")},
+          "mapping": {"id": "user.id", "username": "user.login", "email": "emails[?primary].email | [0]",
+                      "email_verified": "emails[?primary].verified | [0]", "groups": "orgs[].login"}}
+OIDC = {"kind": "OIDC", "client_id": "tinypki", "client_secret": "e2e:secret/+", "scopes": "openid email",
+        "issuer": f"{MOCK_URL}/oidc", "mapping": {"username": "preferred_username", "email": "email",
+                                                  "email_verified": "email_verified", "department": "org.department"}}
+SWITCHES = ("DISABLE_INVITATIONS", "DISABLE_SELF_SERVICE", "DISABLE_GATEWAY", "REQUIRE_CODE")
+
+_OVERRIDE = f"""
+services:
+  webapp:
+    environment:
+      TINYPKI_TWILIO_API_URL: https://{MOCK_HOST}:{MOCK_PORT}
+      TINYPKI_REDEEM_RATE_LIMIT: "1000"
+  caddy-admin:
+    networks:
+      default:
+        aliases: [{ACCESS_ADMIN_HOST}]
+  caddy-portal:
+    environment:
+      # Step CA's ACME server plays a public one, which the system would trust
+      SSL_CERT_FILE: /run/tinypki/portal/root.pem
+    networks: [edge, extranet, default]
+  # the "public" CA checks the hostnames here, as over the Internet
+  caddy-http:
+    networks:
+      edge: {{}}
+      default:
+        aliases: [{ACCESS_HOST}, {SERVICE_HOST}]
+  gateway:
+    environment:
+      SSL_CERT_FILE: /run/tinypki/gateway/root.pem
+    networks: [edge, extranet, default]
+"""
+
+
+def code_of(response: dict) -> str:
+    return response["error"]["code"]
+
+
+def refused(response: dict, reason: str = "FEATURE_DISABLED") -> None:
+    check(code_of(response) == reason, f"expected {reason}: {response}")
+
+
+# --- people at the identity providers ---
+
+def gh_user(id_: int, login: str, *orgs: str, verified: bool = True) -> dict:
+    return {"user": {"id": id_, "login": login}, "orgs": [{"login": o} for o in orgs],
+            "emails": [{"email": "old@e2e.test", "primary": False, "verified": True},
+                       {"email": f"{login}@e2e.test", "primary": True, "verified": verified}]}
+
+
+def employee(n: int) -> dict:
+    return {"sub": f"sw-{n}", "claims": {"preferred_username": f"sw{n}"},
+            "userinfo": {"email": f"sw{n}@e2e.test", "email_verified": True}}
+
+
+# --- invitations ---
+
+def to_email(address: str) -> dict:
+    return {"subject_mode": "SIMPLE_EMAIL", "req_simple_email": {"name": address}}
+
+
+def named(name: str) -> dict:
+    return {"subject_mode": "DEFAULT", "req_default": {"subject_common_name": name, "subject_alt_names": [f"dns:{name}"]}}
+
+
+class Access(Scenario):
+    # what steps leave for later ones
+    root: str  # the file with Step CA's root certificate
+    adm: Certificate  # tinyadmin, the first administrator
+    olga: Certificate  # an operator
+    blueprint: dict  # settings that most blueprints here have in common
+    members: dict  # self-service for an organization on GitHub
+    ann: dict  # a user of GitHub, in that organization
+    ann_cert: Certificate
+    zoe: dict  # a user of the OpenID Connect provider
+    zoe_cert: Certificate
+    eve: Certificate  # with an account, by invitation
+    plain: dict  # settings of the first service, which gets who its users are
+    tls: dict  # settings of another one, with TLS behind the reverse proxy too
+    service: Http
+    tls_service: Http
+    janusz: Certificate  # of the staff
+    grazyna: Certificate  # of the staff, with letters outside of ASCII in the Common Name
+    partner: Certificate  # from another provisioner, with an O and OU
+    mallory: Certificate  # with somebody else's address as the Common Name
+    hub: dict  # a blueprint for self-service with OAuth 2.0
+
+    late: Browser  # signed in with OAuth 2.0 before it was turned off
+    token: dict  # that browser's, with which it could have collected a certificate
+    by_hub: dict  # an invitation that needs signing in with OAuth 2.0
+
+    def __init__(self, args, workdir: str):
+        os.chmod(workdir, 0o755)
+        self.files_dir = os.path.join(workdir, "mock")
+        os.makedirs(self.files_dir)
+        shutil.copy(os.path.join(ROOT, "tests", "e2e", "mock_services.py"), self.files_dir)
+        super().__init__(args, workdir, ACCESS_PROJECT, {
+            "TINYPKI_HOSTNAME": ACCESS_HOST, "TINYPKI_PORTAL_PORT": str(ACCESS_HTTPS_PORT),
+            "TINYPKI_HTTP_PORT": str(ACCESS_HTTP_PORT), "STEPCA_PORT": "19001", "TINYPKI_CA_NAME": "E2E Works",
+            "TINYPKI_ADMIN_HOSTNAME": ACCESS_ADMIN_HOST, "TINYPKI_ADMIN_PORT": str(ACCESS_ADMIN_PORT),
+            "TINYPKI_SERVICES_PORT": str(ACCESS_SERVICES_PORT), "TINYPKI_SERVICES_HSTS": "True", "TINYPKI_IPV6": "true",
+            "TINYPKI_PUBLIC_ACME": "https://ca:9000/acme/public/directory", "TINYPKI_PUBLIC_ACME_EMAIL": "pki@e2e.test",
+            "TINYPKI_LANDING_URL": "https://intranet.e2e.test", "TINYPKI_ENABLE_OIDC": "true", "TINYPKI_ENABLE_OAUTH": "true",
+            "TINYPKI_SMTP_HOST": MOCK_HOST, "TINYPKI_SMTP_USERNAME": "mailer", "TINYPKI_SMTP_PASSWORD": "e2e-smtp",
+            "TINYPKI_SMTP_FROM": "pki@e2e.test", "TINYPKI_TWILIO_ACCOUNT_SID": "AC" + "0" * 32,
+            "TINYPKI_TWILIO_AUTH_TOKEN": "e2e-twilio-token", "TINYPKI_TWILIO_FROM": "+15005550006"}, override=_OVERRIDE)
+        self.https = TinyPKI(f"https://{ACCESS_HOST}:{ACCESS_HTTPS_PORT}", f"https://{ACCESS_ADMIN_HOST}:{ACCESS_ADMIN_PORT}")
+
+    def show_logs(self) -> None:
+        log(run(["docker", "logs", MOCK], check_rc=False).stderr[-2000:])
+        for name in ("gateway", "caddy-portal", "caddy-http", "dmz"):
+            log(self.dc.logs(name)[-1500:])
+        log(self.dc.logs("webapp")[-5000:])
+
+    def clean_up(self) -> None:
+        run(["docker", "rm", "-f", MOCK, ACME_CLIENT, ECHO], check_rc=False)
+        super().clean_up()
+
+    def admin(self, method: str, path: str, expect: int = 200, cert: Certificate | None = None, **body):
+        """The API, as the administrator or with another certificate."""
+        return self.https.json(method, f"/api/{path}", cert=cert or self.adm, expect=expect, **({"body": body} if body else {}))
+
+    def invite(self, blueprint: str, cert: Certificate | None = None, expect: int = 200, **body):
+        return self.admin("POST", f"invitations/{blueprint}", expect, cert, **body)
+
+    @step("name of the CA, Caddy's certificate from TINYPKI_PUBLIC_ACME")
+    def ca_name_and_public_acme(self) -> None:
+        self.dc("up", "-d", *self.build, "--wait", "caddy-admin", timeout=1800)
+        self.dc("exec", "-T", "ca", "step", "ca", "provisioner", "add", "public", "--type", "ACME", "--admin-subject", "step",
+                "--admin-provisioner", "admin", "--admin-password-file", "/run/secrets/ca/password",
+                "--ca-url", "https://localhost:9000", "--root", "/home/step/certs/root_ca.crt")
+        self.dc("up", "-d", "--wait", timeout=300)
+        self.root = os.path.join(self.workdir, "access-root.pem")
+        open(self.root, "w").write(self.dc("exec", "-T", "ca", "cat", "/home/step/certs/root_ca.crt").stdout)
+        subject = openssl("x509", "-in", self.root, "-noout", "-subject", "-nameopt", "RFC2253")
+        check("CN=E2E Works Root CA" in subject and "O=E2E Works" in subject, f"root: {subject}")
+        self.https.cafile = self.root
+        self.https.wait_ready("Caddy (certificate via ACME)")
+        issuer = openssl("x509", "-noout", "-issuer", input=server_cert(ACCESS_HTTPS_PORT, ACCESS_HOST))
+        check("E2E Works Intermediate CA" in issuer, f"Caddy's certificate: {issuer}")
+        self.adm = redeem_client_side(self.https, self.workdir, invitation_code(self.dc.logs("bootstrap")), "access-adm", "/CN=tinyadmin",
+                                      "DNS:tinyadmin")
+        me = self.https.json("GET", "/api/me", cert=self.adm)
+        check(me["role"] == "ADMIN", f"administrator: {me}")
+
+    @step("servers obtain certificates with ACME through Caddy")
+    def acme_for_servers(self) -> None:
+        check(self.https.request("GET", "/acme/servers/directory")[0] == 404, "there is no such provisioner yet")
+        created = self.admin("POST", "step-ca/provisioners", 201, name="servers", type="ACME", acme={"challenges": ["HTTP_01"]})
+        base = f"https://{ACCESS_ADMIN_HOST}:{ACCESS_ADMIN_PORT}/acme/servers"
+        check(created["acme_directory"] == f"{base}/directory", f"address in the panel: {created['acme_directory']}")
+        directory = self.https.json("GET", "/acme/servers/directory")
+        check(directory["newOrder"] == f"{base}/new-order", f"addresses for clients, with the port: {directory}")
+        status, content, _ = self.https.panel.request("GET", "/acme/servers/new-order")
+        check(status == 405 and b"acme:error:malformed" in content, f"the acme service checks requests: {status} {content[:200]!r}")
+        # the rest of Step CA's API, however it's written; what isn't ACME needs a certificate
+        for path in ("/acme/servers/../../admin/provisioners", "/acme/servers%2F..%2F..%2Fadmin/provisioners",
+                     "/2.0/acme/servers/directory", "/acme/../admin/provisioners", "/acme/%2e%2e/admin/provisioners",
+                     "/acme/%252e%252e/admin/provisioners", "/acme/servers/../../provisioners",
+                     "/acme/servers/%2e%2e/%2e%2e/roots.pem", "/admin/provisioners",
+                     "/provisioners", "/1.0/sign", "/health", "/acme", "/acme/", "/acme/servers"):
+            status, content, _ = self.https.panel.request("GET", path)
+            check(status in (400, 401, 404) and b"provisioner" not in content.lower(), f"{path}: {status} {content[:200]!r}")
+        status, content, _ = Http(self.https.base, self.root).request("GET", "/acme/servers/directory")
+        check(b"newOrder" not in content, f"ACME isn't on the extranet: {status} {content[:200]!r}")
+
+        # another Caddy plays the server; both it and Step CA have to reach the other one
+        client = os.path.join(self.files_dir, "acme-client")
+        open(client, "w").write(f"""{{
+                acme_ca https://{ACCESS_ADMIN_HOST}/acme/servers/directory
+                acme_ca_root /root.pem
+            }}
+            {ACME_CLIENT_HOST} {{
+                respond "hello"
+            }}""")
+        os.chmod(client, 0o644)
+        os.chmod(self.root, 0o644)
+        run(["docker", "run", "-d", "--name", ACME_CLIENT, "--network", f"{ACCESS_PROJECT}_default",
+             "--network-alias", ACME_CLIENT_HOST, "-p", f"127.0.0.1:{ACME_CLIENT_PORT}:443", "-v", f"{self.root}:/root.pem:ro",
+             "-v", f"{client}:/etc/caddy/Caddyfile:ro", CADDY_IMAGE])
+        server = Http(f"https://{ACME_CLIENT_HOST}:{ACME_CLIENT_PORT}", self.root)
+        wait_until(lambda: server.request("GET", "/")[1] == b"hello", "the server's certificate", timeout=60)
+        # Step CA writes down the provisioner after the certificate
+        certs = wait_until(lambda: (lambda found: found if found and all(c["provisioner_name"] for c in found) else None)(
+                               self.admin("GET", f"x509/certs?search={ACME_CLIENT_HOST}")["result"]["data"]),
+                           "the certificate to be indexed", timeout=30)
+        check([c["provisioner_name"] for c in certs] == ["servers"], f"the server's certificate: {certs}")
+
+    @step("start the identity providers, SMTP and Twilio")
+    def start_mock_services(self) -> None:
+        self.dc("exec", "-T", "ca", "sh", "-c", f"step ca certificate {MOCK_HOST} /tmp/m.crt /tmp/m.key --provisioner admin "
+                "--provisioner-password-file /run/secrets/ca/password --ca-url https://localhost:9000 "
+                "--root /home/step/certs/root_ca.crt")
+        for source, name in (("m.crt", "cert.pem"), ("m.key", "key.pem")):
+            path = os.path.join(self.files_dir, name)
+            open(path, "w").write(self.dc("exec", "-T", "ca", "cat", f"/tmp/{source}").stdout)
+            os.chmod(path, 0o644)
+        run(["docker", "run", "-d", "--name", MOCK, "--network", f"{ACCESS_PROJECT}_default", "--network-alias", MOCK_HOST,
+             "-p", f"127.0.0.1:{MOCK_PORT}:{MOCK_PORT}", "-v", f"{self.files_dir}:/mock:ro",
+             f"ghcr.io/tinypki/tinypki:{VERSION}", "python3", "/mock/mock_services.py", MOCK_HOST, str(MOCK_PORT), "/mock"])
+        wait_until(lambda: Http(MOCK_URL, self.https.cafile).request("GET", "/oidc/jwks")[0] == 200, "the mock services", timeout=30)
+
+    @step("identity providers are configured and tested")
+    def identity_providers(self) -> None:
+        self.admin("POST", "identity-providers", 201, name="GitHub", **GITHUB)
+        check(code_of(self.admin("POST", "identity-providers", 409, name="GitHub", **GITHUB)) == "IDENTITY_PROVIDER_EXISTS", "409")
+        for wrong in ({"token_url": "http://x.test/"}, {"mapping": {"username": "user.login"}}, {"issuer": "https://x.test"},
+                      {"mapping": {"id": "user.["}}, {"mapping": {"id": "user.id", "No Spaces": "x"}}):
+            self.admin("POST", "identity-providers", 422, name="x", **{**GITHUB, **wrong})
+        for wrong in ({"mapping": {"id": "sub"}}, {"scopes": "email"}, {"issuer": None}):
+            self.admin("POST", "identity-providers", 422, name="x", **{**OIDC, **wrong})
+        self.admin("POST", "identity-providers", 201, name="Work / SSO", **{**OIDC, "client_secret": "wrong"})
+        providers = self.admin("GET", "identity-providers")
+        check(providers["redirect_uri"] == f"{self.https.base}/public/api/redeem/callback", f"{providers}")
+        check("e2e:secret" not in json.dumps(providers) and "client_secret" not in json.dumps(providers), "secret exposed")
+
+        def test_provider(browser: Browser, user: dict, name: str = "Work / SSO") -> dict:
+            url = browser.json("POST", f"/api/identity-providers/{urllib.parse.quote(name, safe='')}/test", cert=self.adm)["url"]
+            callback = browser.to_provider(user, url)
+            status, _, headers = browser.request("GET", callback)
+            # the provider only knows the extranet's address, which sends the administrator back to the panel
+            check(status == 303 and headers["Location"].startswith(f"{self.https.panel.base}/api/"), f"callback: {status} {headers}")
+            status, _, headers = browser.request("GET", headers["Location"].removeprefix(self.https.panel.base), cert=self.adm)
+            check(headers["Location"] == "/identity-providers?tested", f"back from the test: {status} {headers}")
+            # nobody else learns the panel's address: neither with an answer that has been used, nor with one that is made up
+            for state in (urllib.parse.parse_qs(urllib.parse.urlsplit(callback).query)["state"][0], "test." + "a" * 43):
+                check(state.startswith("test."), state)
+                headers = self.https.request("GET", f"/public/api/redeem/callback?code=x&state={state}")[2]
+                check(headers["Location"] == "/access?sign-in=expired", f"an answer to no test: {headers}")
+            return browser.json("GET", "/api/identity-provider-test", cert=self.adm)
+
+        self.zoe = {"sub": "z-1", "claims": {"preferred_username": "zoe", "org": {"department": "IT"}},
+                    "userinfo": {"email": "Zoe@e2e.test", "email_verified": False}}
+        browser = Browser(self.https)
+        result = test_provider(browser, self.zoe)
+        check("invalid_client" in result["error"] and result["profile"] is None, f"wrong secret: {result}")
+        path = "identity-providers/Work%20%2F%20SSO"
+        self.admin("PUT", path, **OIDC)
+        self.admin("PUT", path, **{**OIDC, "client_secret": None})  # keeps it
+        result = test_provider(browser, self.zoe)
+        check(result["error"] is None and result["data"]["email"] == "Zoe@e2e.test", f"{result}")
+        check({k: result["profile"][k] for k in ("id", "username", "email", "email_verified", "custom")}
+              == {"id": "z-1", "username": "zoe", "email": "zoe@e2e.test", "email_verified": False,
+                  "custom": {"department": ["IT"]}}, f"{result['profile']}")
+        check("another provider" in test_provider(browser, {**self.zoe, "iss": "https://evil.test"})["error"], "issuer")
+        check("invalid" in test_provider(browser, {**self.zoe, "forged": True})["error"], "signature")
+        check("another sign-in" in test_provider(browser, {**self.zoe, "claims": {"nonce": "x"}})["error"], "nonce")
+        check("access_denied" in test_provider(browser, {"deny": True})["error"], "denied")
+        # like a GitHub App in an organization: no scopes, and 404 for those who aren't members
+        app = {**GITHUB, "scopes": "", "data_urls": {n: f"{MOCK_URL}/github/api/{n}" for n in ("user", "emails", "membership")},
+               "mapping": {**GITHUB["mapping"], "groups": "[membership][?state=='active'].organization.login"}}
+        self.admin("POST", "identity-providers", 201, name="GitHub App", **app)
+        check("scope" not in browser.json("POST", "/api/identity-providers/GitHub%20App/test", cert=self.adm)["url"], "empty scope")
+        for state, groups in (("active", ["staff"]), ("pending", []), (None, [])):
+            user = gh_user(7, "gus")
+            if state:
+                user["membership"] = {"state": state, "organization": {"login": "staff"}}
+            result = test_provider(browser, user, "GitHub App")
+            check(result["error"] is None and result["profile"]["groups"] == groups, f"membership {state}: {result}")
+        user.pop("user")
+        check("user's id" in test_provider(browser, user, "GitHub App")["error"], "no user data")
+        self.admin("DELETE", "identity-providers/GitHub%20App", 204)
+        # a test never leads to a certificate
+        check(browser.redeem("GET", "session") == {**browser.redeem("GET", "session"), "active": False}, "test session")
+        browser.redeem("POST", "start", 403)
+        check(browser.redeem("GET", "providers") == {"providers": [], "invitations": True}, "no self-service yet")
+        Browser(self.https).json("GET", "/public/api/redeem/sign-in?provider=GitHub", expect=404)
+
+    @step("blueprints for self-service and for operators")
+    def blueprints(self) -> None:
+        self.blueprint = {"provisioner_name": "tinypki", "not_after": "30d", "subject_mode": "DEFAULT"}
+        self.members = {"provider": "GitHub", "common_name": "{username}", "subject_alt_names": ["email:{email}"],
+                        "conditions": [{"attribute": "groups", "values": ["staff", "Staff-IT"]}], "max_certificates": 2}
+        for wrong, expect in (({"self_service": self.members, "grants_role": "OPERATOR"}, 422),
+                              ({"available_to_operators": True, "grants_role": "OPERATOR"}, 422),
+                              ({"self_service": {**self.members, "common_name": "everybody"}}, 422),
+                              ({"self_service": {**self.members, "subject_alt_names": []}}, 422),
+                              ({"self_service": {**self.members, "subject_alt_names": ["email:{username}@x.test"]}}, 422),
+                              ({"self_service": {**self.members, "provider": "missing"}}, 400),
+                              ({"self_service": {**self.members, "conditions": [{"attribute": "team", "values": ["x"]}]}}, 400)):
+            self.admin("POST", "blueprints", expect, name="x", **self.blueprint, **wrong)
+        self.admin("POST", "blueprints", 201, name="members", **self.blueprint, self_service=self.members)
+        self.admin("POST", "blueprints", 201, name="it", **self.blueprint, self_service={
+            "provider": "Work / SSO", "subject_alt_names": ["email:{email}"],
+            "conditions": [{"attribute": "department", "values": ["IT"]},
+                           {"attribute": "email", "operator": "EMAIL_DOMAIN", "values": ["e2e.test"]}]})
+        self.admin("POST", "blueprints", 201, name="guests", **{**self.blueprint, "subject_mode": "SIMPLE_EMAIL"},
+                   available_to_operators=True)
+        self.admin("POST", "blueprints", 201, name="operators", **self.blueprint, grants_role="OPERATOR")
+        check(Browser(self.https).redeem("GET", "providers") == {"providers": ["GitHub", "Work / SSO"], "invitations": True}, "self-service")
+
+    @step("certificates without an invitation (OAuth 2.0)")
+    def oauth_self_service(self) -> None:
+        browser, self.ann = Browser(self.https), gh_user(1, "ann", "other", "staff")
+        session = browser.sign_in(self.ann, "GitHub")
+        check(session["account"]["username"] == "ann" and [(o["blueprint"], o["common_name"], o["subject_alt_names"],
+              o["steps"], o["problem"]) for o in session["offers"]]
+              == [("members", "ann", ["email:ann@e2e.test"], [], None)], f"{session}")
+        self.ann_cert = browser.collect(self.workdir, "ann1", "/CN=ann", "email:ann@e2e.test", blueprint="members")
+        # the certificate is valid, but isn't for the panel
+        me = self.https.json("GET", "/api/me", cert=self.ann_cert)
+        check((me["identity"], me["role"], me["landing_url"]) == ("ann@e2e.test", None, "https://intranet.e2e.test"), f"{me}")
+        check(self.https.request("GET", "/api/x509/certs", cert=self.ann_cert)[0] in (401, 403), "not for the panel")
+
+        browser.collect(self.workdir, "ann2", "/CN=ann", "email:ann@e2e.test", blueprint="members")
+        browser.redeem("POST", "start", 400, blueprint="members")
+        check("problem" in session["offers"][0] and browser.redeem("GET", "session")["offers"][0]["problem"], "limit")
+        browser.redeem("POST", "start", 403, blueprint="it")
+
+        # a new account with the same names; panel users' names; collaborators outside of the organization
+        other = Browser(self.https)
+        check(other.sign_in({**self.ann, "user": {"id": 2, "login": "ann"}}, "GitHub")["offers"][0]["problem"], "taken name")
+        check(code_of(other.redeem("POST", "start", 409, blueprint="members")) == "NAME_TAKEN", "taken name")
+        other.sign_in(gh_user(3, "TinyAdmin", "staff"), "GitHub")
+        check(code_of(other.redeem("POST", "start", 409, blueprint="members")) == "NAME_TAKEN", "administrator's name")
+        check(other.sign_in(gh_user(4, "dan", "other"), "GitHub")["offers"] == [], "not a member")
+        check(code_of(other.redeem("POST", "start", 403, blueprint="members")) == "NOT_ELIGIBLE", "not a member")
+
+        # answers that don't belong to this browser's sign-in, and used ones
+        location = browser.request("GET", "/public/api/redeem/sign-in?provider=GitHub")[2]["Location"]
+        callback = browser.to_provider(self.ann, location)
+        for victim in (Browser(self.https), other):
+            check(victim.request("GET", callback)[2]["Location"] == "/access?sign-in=expired", "foreign answer")
+        check(browser.request("GET", callback)[2]["Location"] == "/access", "own answer")
+        check(browser.request("GET", callback)[2]["Location"] == "/access?sign-in=expired", "used answer")
+        check(browser.redeem("GET", "session")["account"]["username"] == "ann", "the sign-in still counts")
+        browser.redeem("DELETE", "session", 204)
+        check(not browser.redeem("GET", "session")["active"], "started over")
+
+    @step("requests at the same moment")
+    def requests_at_the_same_moment(self) -> None:
+        def start(b: Browser):
+            return lambda: b.request("POST", "/public/api/redeem/start", body={"blueprint": "members"})
+
+        # different accounts that would get the same name
+        twins = [Browser(self.https) for _ in range(5)]  # as many as one address may have at the same time
+        for number, twin in enumerate(twins):
+            check(not twin.sign_in(gh_user(20 + number, "twin", "staff"), "GitHub")["offers"][0]["problem"], "a free name")
+        statuses = at_once(*map(start, twins))
+        check(sorted(statuses) == [200] + [409] * 4, f"one name for five accounts: {statuses}")
+
+        # one account, which could have two certificates: only the last request counts, so it can't collect more than it may
+        winner = twins[statuses.index(200)]
+        with ThreadPoolExecutor(5) as pool:
+            started = list(pool.map(lambda _: winner.redeem("POST", "start", blueprint="members"), range(5)))
+        csr = open(new_csr(self.workdir, "twin", "/CN=somebody-else", "email:twin@e2e.test")[1]).read()
+        # 400: a certificate request that doesn't fit, but the token does
+        statuses = [winner.request("POST", "/public/api/redeem/client-side", body={"token": i["token"], "csr": csr})[0] for i in started]
+        check(sorted(statuses) == [400] + [403] * 4, f"one certificate under way: {statuses}")
+
+        # an answer of the provider is used once, and one code is sent
+        hasty = Browser(self.https)
+        hasty_user = {"sub": "h-1", "claims": {"preferred_username": "hasty", "org": {"department": "IT"}},
+                      "userinfo": {"email": "hasty@e2e.test", "email_verified": False}}
+        location = hasty.request("GET", "/public/api/redeem/sign-in?" + urllib.parse.urlencode({"provider": "Work / SSO"}))[2]["Location"]
+        callback, answers = hasty.to_provider(hasty_user, location), []
+        at_once(*[lambda: answers.append(hasty.request("GET", callback)) or answers[-1]] * 5)
+        locations = sorted(headers["Location"] for _, _, headers in answers)
+        check(locations == ["/access"] + ["/access?sign-in=expired"] * 4, f"one answer five times: {locations}")
+        step_id = hasty.redeem("GET", "session")["offers"][0]["steps"][0]["id"]
+        statuses = at_once(*[lambda: hasty.request("POST", "/public/api/redeem/send-code", body={"step": step_id})] * 5)
+        check(sorted(statuses) == [204] + [429] * 4, f"one code: {statuses}")
+
+    @step("an unverified e-mail address needs a code (OpenID Connect)")
+    def oidc_unverified_address(self) -> None:
+        browser = Browser(self.https)
+        offer = browser.sign_in(self.zoe, "Work / SSO")["offers"][0]
+        check([(s["type"], s["hint"]) for s in offer["steps"]] == [("EMAIL", "z•••@e2e.test")], f"{offer}")
+        check(code_of(browser.redeem("POST", "start", 403, blueprint="it")) == "STEPS_MISSING", "without the code")
+        id_ = offer["steps"][0]["id"]
+        browser.redeem("POST", "send-code", 204, step=id_)
+        check(code_of(browser.redeem("POST", "send-code", 429, step=id_)) == "CODE_TOO_SOON", "again at once")
+        right = browser.sent_code("zoe@e2e.test")
+        wrong = "000000" if right != "000000" else "000001"
+        for _ in range(4):
+            check(code_of(browser.redeem("POST", "verify-code", 400, step=id_, code=wrong)) == "CODE_WRONG", "wrong code")
+        # somebody else who signs in with the same address can't use the code
+        stranger = Browser(self.https)
+        stranger.sign_in({**self.zoe, "sub": "z-2"}, "Work / SSO")
+        check(code_of(stranger.redeem("POST", "verify-code", 400, step=id_, code=right)) == "CODE_EXPIRED", "stranger")
+        browser.redeem("POST", "verify-code", 204, step=id_, code=right)
+        check(code_of(browser.redeem("POST", "verify-code", 404, step=id_, code=right)) == "OBJECT_NOT_FOUND", "used code")
+        browser.collect(self.workdir, "zoe", "/", "email:zoe@e2e.test", blueprint="it")
+        listed = [a for a in self.admin("GET", "accounts")["accounts"] if a["username"] == "zoe"]
+        check([(a["blocked"], a["wrong_codes"]) for a in listed] == [(False, 0)], f"mistyped, then entered correctly: {listed}")
+
+    @step("an e-mail address that programs read in different ways counts as none")
+    def ambiguous_address(self) -> None:
+        before = Browser(self.https).mock.json("GET", "/control/messages")
+        for address in ("=?utf-8?q?mallory=40evil.test=2C?=x@e2e.test", "1:victim@e2e.test", "victim@e2e.test,mallory@evil.test",
+                        '"mallory@evil.test"@e2e.test', "<mallory@evil.test>@e2e.test", "mallory@evil.test(x)@e2e.test", "x@e2e.test;",
+                        # not those that would become another address: a Kelvin sign in lower case, an invisible character
+                        "\u212aate@e2e.test", "kate\u200b@e2e.test", "kate@e2e.test\u200b"):
+            session = Browser(self.https).sign_in({**self.zoe, "sub": "m-1", "userinfo": {"email": address, "email_verified": False}}, "Work / SSO")
+            check(session["account"] is not None and session["offers"] == [], f"{address}: {session}")
+        # the same with usernames
+        for username, expected in (("\u212aate", None), ("ka\u200bte", None), ("Kate", "Kate"), ("Łucja", "Łucja")):
+            account = Browser(self.https).sign_in({**self.zoe, "sub": "m-2", "claims": {**self.zoe["claims"], "preferred_username": username}},
+                                                  "Work / SSO")["account"]
+            check(account["username"] == expected, f"{username!r}: {account}")
+        # nor is anything sent to one that is in the database already
+        out = self.dc("exec", "-T", "webapp", "python3", "-c", """
+import asyncio
+from app.internal.messages import send_code
+async def main():
+    for address in ("=?utf-8?q?mallory=40evil.test=2C?=x@e2e.test", "1:victim@e2e.test"):
+        try:
+            await send_code(f"email:{address}", "123456", 10)
+            print("sent")
+        except Exception as e:
+            print(e.reason.name)
+asyncio.run(main())
+""").stdout.split()
+        check([word for word in out if word in ("sent", "MESSAGE_NOT_SENT")] == ["MESSAGE_NOT_SENT"] * 2, f"{out}")
+        check(Browser(self.https).mock.json("GET", "/control/messages") == before, "nothing was sent")
+
+    @step("wrong codes block the account that signed in")
+    def wrong_codes(self) -> None:
+        def yan(address: str) -> dict:
+            return {"sub": "y-1", "claims": {**self.zoe["claims"], "preferred_username": "yan"},
+                    "userinfo": {"email": address, "email_verified": False}}
+
+        def yan_account() -> dict:
+            return next(a for a in self.admin("GET", "accounts")["accounts"] if a["subject"] == "y-1")
+
+        def guess(address: str, times: int) -> tuple[Browser, str, str, str]:
+            """In a new browser, for an address that yan claims at the provider."""
+            b = Browser(self.https)
+            step_id = b.sign_in(yan(address), "Work / SSO")["offers"][0]["steps"][0]["id"]
+            b.redeem("POST", "send-code", 204, step=step_id)
+            sent = b.sent_code(address)
+            bad = "000000" if sent != "000000" else "000001"
+            for _ in range(times):
+                check(code_of(b.redeem("POST", "verify-code", 400, step=step_id, code=bad)) == "CODE_WRONG", "wrong code")
+            return b, step_id, sent, bad
+
+        guess("boss@e2e.test", 3)
+        check(yan_account()["wrong_codes"] == 3, f"{yan_account()}")
+        # confirming one's own address gives no more attempts at the codes of others
+        own, step_id, sent, _ = guess("yan@e2e.test", 0)
+        own.redeem("POST", "verify-code", 204, step=step_id, code=sent)
+        check(yan_account()["wrong_codes"] == 3, f"{yan_account()}")
+        last, step_id, sent, bad = guess("chief@e2e.test", 1)
+        error = last.redeem("POST", "verify-code", 403, step=step_id, code=bad)
+        check(code_of(error) == "TOO_MANY_WRONG_CODES" and "account" in json.dumps(error), f"the fifth: {error}")
+        check(code_of(last.redeem("POST", "verify-code", 403, step=step_id, code=sent)) == "ACCOUNT_BLOCKED", "right code")
+        check(code_of(own.redeem("POST", "start", 403, blueprint="it")) == "ACCOUNT_BLOCKED", "a browser that was ready")
+        check("any more" in Browser(self.https).sign_in(yan("yan@e2e.test"), "Work / SSO")["error"], "signs in again")
+        blocked = yan_account()
+        check((blocked["blocked"], blocked["wrong_codes"]) == (True, 5), f"{blocked}")
+        self.admin("POST", f"accounts/{blocked['id']}/unblock", 204)
+        check((yan_account()["blocked"], yan_account()["wrong_codes"]) == (False, 0), f"{yan_account()}")
+        offer = own.redeem("GET", "session")["offers"][0]
+        check((offer["steps"], offer["problem"]) == ([], None), f"unblocked: {offer}")
+
+    def reachable(self, http: Http) -> bool:
+        try:
+            return bool(http.request("GET", "/", cert=self.adm))
+        except (urllib.error.URLError, OSError):
+            return False
+
+    def allow(self, **settings) -> None:
+        """Changes who can use the first service."""
+        self.admin("PUT", "services/Grafana%20%2F%20main", **{**self.plain, **settings})
+
+    def status_of(self, cert: Certificate, http: Http | None = None) -> int:
+        return (http or self.service).request("GET", "/", cert=cert)[0]
+
+    @step("services behind the reverse proxy: settings")
+    def service_settings(self) -> None:
+        self.tls = {"hostname": SERVICE_TLS_HOST, "upstream": MOCK_URL, "upstream_ca": open(self.root).read()}
+        self.plain = {"hostname": SERVICE_HOST, "upstream": "http://echo_service:8000", "send_identity": True}
+        for wrong in ({"hostname": ACCESS_HOST}, {"hostname": ACCESS_ADMIN_HOST}, {"upstream": f"https://{ACCESS_ADMIN_HOST}"},
+                      {"upstream": "http://caddy-admin:443"}, {"hostname": "*.e2e.test"}, {"hostname": "grafana"}, {"hostname": "10.0.0.1"},
+                      {"hostname": "a.test {\n}"}, {"hostname": "a.test/x"}, {"upstream": "http://webapp:8080"}, {"upstream": "http://dmz:8080"}, {"upstream": "https://caddy-portal"},
+                      {"upstream": "https://ca:9000"}, {"upstream": "http://localhost:2019"}, {"upstream": "http://127.0.0.1:80"},
+                      {"upstream": "http://127.1"}, {"upstream": "http://0x7f000001"}, {"upstream": "http://[::1]:80"},
+                      {"upstream": "http://[::ffff:127.0.0.1]"}, {"upstream": "http://0.0.0.0"}, {"upstream": "http://169.254.169.254"},
+                      {"upstream": "http://10.0.0.1/path"}, {"upstream": "http://u@10.0.0.1"}, {"upstream": "unix//run/x.sock"},
+                      {"upstream": "http://a {env.X}"}, {"upstream": "http://10.0.0.1:99999"}, {"upstream_host": "a b"},
+                      # Caddy would refuse these, and all other services with them
+                      {"upstream": "http://10.0.0.1:443"}, {"upstream": "https://10.0.0.1:80"}, {"upstream": "http://[10.0.0.1]"},
+                      {"upstream_host": "{env.PROXY_AUTH_TOKEN}"}, {"upstream_ca": "x"}, {"upstream_ca": self.tls["upstream_ca"]},
+                      {"collaborators": ["*@e2e.test"]}, {"provisioners": []}, {"unknown": 1}):
+            self.admin("POST", "services", 422, name="x", **{**self.plain, **wrong})
+        for wrong in ([{}], [{"identities": ["*"]}], [{"identities": ["a*@e2e.test"]}], [{"identities": ["*@*.test"]}], [{"x": ["y"]}]):
+            self.admin("POST", "access-groups", 422, name="x", rules=wrong)
+        self.admin("POST", "access-groups", 422, name="a,b", rules=[])
+        self.admin("POST", "access-groups", 400, name="x", rules=[{"blueprints": ["missing"]}])
+        self.admin("POST", "access-groups", 400, name="x", rules=[{"identity_providers": ["missing"]}])
+        self.admin("POST", "services", 400, name="x", **self.plain, groups=["missing"])
+
+        self.admin("POST", "blueprints", 201, name="staff", **self.blueprint)
+        # with an O and OU, from another provisioner
+        self.admin("POST", "step-ca/provisioners", 201, name="partners", type="JWK", register_in_tinypki=True,
+                   key={"mode": "generate", "password": "e2e-password"}, claims={"x509": {"max": "8760h"}})
+        self.admin("PUT", "step-ca/provisioners/partners", name="partners", claims={"x509": {"max": "8760h"}}, x509_simple={
+            "usages": ["client"], "organization": "Partner", "organizational_unit": "Sales", "crl_url": None})
+        self.admin("POST", "blueprints", 201, name="partners", **{**self.blueprint, "provisioner_name": "partners"})
+
+        def person(name: str, blueprint_: str = "staff", cn: str | None = None) -> tuple[str, str]:
+            cn = cn or name
+            code = self.admin("POST", f"invitations/{blueprint_}", subject_mode="DEFAULT", req_default={
+                "subject_common_name": cn, "subject_alt_names": [f"email:{name}@staff.test"]})["redeem_code"]
+            return redeem_client_side(self.https, self.workdir, code, f"svc-{name}", f"/CN={cn}", f"email:{name}@staff.test")
+
+        self.janusz, self.grazyna, self.partner = person("janusz"), person("grazyna", cn="Grażyna"), person("partner", "partners")
+        # a username that is somebody else's address
+        browser = Browser(self.https)
+        browser.sign_in({**gh_user(40, "mallory", "staff"), "user": {"id": 40, "login": "boss@staff.test"}}, "GitHub")
+        self.mallory = browser.collect(self.workdir, "mallory", "/CN=boss@staff.test", "email:mallory@e2e.test", blueprint="members")
+        ann_cert, self.zoe_cert = ((os.path.join(self.workdir, f"{n}.pem"), os.path.join(self.workdir, f"{n}.key")) for n in ("ann1", "zoe"))
+        run(["docker", "run", "-d", "--name", ECHO, "--network", f"{ACCESS_PROJECT}_default", "--network-alias", "echo_service",
+             "-v", f"{os.path.join(ROOT, 'tests', 'e2e', 'echo_service.py')}:/echo.py:ro", f"ghcr.io/tinypki/tinypki:{VERSION}",
+             "python3", "/echo.py"])
+
+        self.admin("POST", "access-groups", 201, name="staff", rules=[{"blueprints": ["staff"], "identities": ["*@staff.test"]}])
+        self.admin("POST", "access-groups", 201, name="address", rules=[{"identities": ["*@staff.test"]}])
+        self.admin("POST", "access-groups", 201, name="github", rules=[{"identity_providers": ["GitHub"]}])
+        self.admin("POST", "access-groups", 201, name="sales", rules=[{"organizations": ["Partner"], "organizational_units": ["Sales"]}])
+        self.admin("POST", "access-groups", 201, name="not-both", rules=[{"organizations": ["Partner"], "blueprints": ["staff"]}])
+        created = self.admin("POST", "services", 201, name="Grafana / main", **self.plain, collaborators=["Janusz@staff.test", "janusz@staff.test"])
+        check((created["url"], created["collaborators"], created["problem"], created["foreign_requests"]) ==
+              (f"https://{SERVICE_HOST}:{ACCESS_SERVICES_PORT}", ["janusz@staff.test"], None, False), f"{created}")
+        self.admin("POST", "services", 409, name="Other", **self.plain)
+        self.admin("POST", "services", 409, name="Grafana / main", **{**self.plain, "hostname": "other.e2e.test"})
+        self.service = Http(created["url"], self.https.cafile)
+
+        wait_until(lambda: self.reachable(self.service), "the service's certificate", timeout=60)
+
+        # only the services' switch is on here
+        for site, expected in ((Http(self.https.base, self.https.cafile), None), (self.https.panel, None), (self.service, "max-age=31536000")):
+            headers = site.request("GET", "/", cert=self.adm)[2]
+            check(headers.get("Strict-Transport-Security") == expected, f"HSTS of {site.base}: {headers}")
+
+    @step("services behind the reverse proxy: who gets in")
+    def who_gets_in(self) -> None:
+        page = {"Accept": "text/html"}
+        check(no_answer(self.service), "nothing is said without a certificate")
+        check(no_answer(self.service, "/any/path"), "nothing is said without a certificate, wherever")
+        check(no_answer(self.service, hostname="other.e2e.test"), "other hostnames are no different")
+        # with a certificate, but for another hostname in TLS or in HTTP
+        for base, host in ((f"https://{ACCESS_HOST}:{ACCESS_SERVICES_PORT}", None), (self.service.base, ACCESS_HOST)):
+            try:
+                status = Http(base, None).request("GET", "/public/healthz", cert=self.janusz, headers={"Host": host} if host else {})[0]
+            except OSError:
+                status = None
+            check(status in (None, 421), f"{base}, Host: {host}: {status}")
+        # the portal's address doesn't know the services
+        status, content, _ = Http(self.https.base, self.https.cafile).request("GET", "/", cert=self.janusz, headers={"Host": SERVICE_HOST})
+        check(status == 421, f"a service at the portal: {status} {content[:200]!r}")
+        status, content, _ = self.service.request("GET", "/", cert=self.grazyna, headers=page)
+        check(status == 403 and b"Hello <strong>grazyna@staff.test</strong>" in content and b"Grafana / main" in content, f"{content}")
+        check([self.status_of(c) for c in (self.janusz, self.adm, self.ann_cert, self.zoe_cert, self.partner)] == [200, 403, 403, 403, 403], "by name")
+
+        # a Common Name gives access to nothing, whatever it looks like: usernames and full names are often their owner's choice
+        check(self.admin("GET", f"x509/certs/{serial_of(self.mallory[0])}")["subject_name"] == "CN=boss@staff.test", "mallory's name")
+        self.allow(collaborators=["grażyna", "boss@staff.test"])
+        check([self.status_of(c) for c in (self.grazyna, self.mallory)] == [403, 403], "a collaborator's Common Name")
+        out = self.dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", check_rc=False).stdout
+        check("Name 'grażyna'" in out and "Name '*@staff.test'" in out, out)
+        self.allow(groups=["address"])
+        check([self.status_of(c) for c in (self.janusz, self.grazyna, self.mallory)] == [200, 200, 403], "a group's e-mail domain")
+        self.allow(groups=["github"])
+        got = self.service.json("GET", "/", cert=self.mallory)["headers"]
+        check((got["remote-user"], got["remote-email"], got["remote-name"])
+              == ("mallory@e2e.test", "mallory@e2e.test", "boss@staff.test"), f"{got}")
+        self.admin("POST", "x509/revoke", serial_no=serial_of(self.mallory[0]), reason="superseded")
+
+        self.allow(groups=["staff", "github"])
+        self.admin("DELETE", "access-groups/address", 204)
+        check([self.status_of(c) for c in (self.janusz, self.grazyna, self.adm, self.ann_cert, self.zoe_cert, self.partner)] == [200, 200, 403, 200, 403, 403], "groups")
+        self.allow(groups=["sales", "not-both"], collaborators=["partner@staff.test"])
+        check([self.status_of(c) for c in (self.janusz, self.partner)] == [403, 403], "a provisioner that isn't trusted, whatever the name")
+        self.allow(groups=["sales", "not-both"], provisioners=["partners"])
+        check([self.status_of(c) for c in (self.janusz, self.partner)] == [403, 200], "O and OU, from a trusted provisioner")
+        self.allow()
+        check(self.status_of(self.janusz) == 403, "nobody")
+
+    @step("a flood of requests to the portal doesn't stop the services")
+    def flood_and_services(self) -> None:
+        self.allow(groups=["staff"])
+        with ThreadPoolExecutor(1) as pool:
+            flood = pool.submit(self.dc, "exec", "-T", "-w", "/webapp", "webapp", "python3", "-c", FLOOD, "6", timeout=120)
+            times = []
+            while not flood.done():
+                started_at = time.monotonic()
+                # janusz's access is remembered for a few seconds, a refusal never is
+                for cert, expected in ((self.janusz, 200), (self.ann_cert, 403)):
+                    check(self.status_of(cert) == expected, "a service during the flood")
+                times.append(time.monotonic() - started_at)
+            answers = json.loads(flood.result().stdout)
+        log(f"    {len(times)} pairs of requests to a service, the slowest took {max(times):.2f} s; answers of the portal: {answers}")
+        check(max(times) < 5, "services are slow during the flood")
+        # what's too much is refused, everything else is answered
+        check(set(answers) == {"200", "401", "403", "503"}, f"answers of the portal: {answers}")
+        check(self.https.request("GET", "/public/api/redeem/providers")[0] == 200, "the portal afterwards")
+
+    def check_access_log(self) -> None:
+        def logged(path: str) -> list[dict]:
+            lines = [json.loads(line[line.index("{"):]) for line in self.dc.logs("gateway").splitlines() if '"http.log.access' in line]
+            return [e for e in lines if e["request"]["uri"] == path]
+
+        self.service.json("GET", "/who-did-what?token=e2e-secret", cert=self.janusz, headers={"Authorization": "e2e-secret", "Cookie": "a=e2e-secret"})
+        check(self.service.request("GET", "/who-is-refused?e2e-secret", cert=self.partner)[0] == 403, "no access")
+        for path, cert, status in (("/who-did-what", self.janusz, 200), ("/who-is-refused", self.partner, 403)):
+            entry = wait_until(lambda: logged(path), "the access log")[0]
+            pem = re.search("-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", open(cert[0]).read(), re.S).group(0)
+            check((entry["request"]["tls"]["client_serial"], entry["client_fingerprint"])
+                  == (serial_of(cert[0]), hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()), f"{entry}")
+            check((entry["status"], entry["request"]["method"]) == (status, "GET")
+                  and entry["request"]["host"].startswith(SERVICE_HOST), f"{entry}")
+            check("client_common_name" in entry["request"]["tls"] and entry["client_emails"] + entry["client_dns_names"], f"{entry}")
+        check(logged("/who-did-what")[0]["client_emails"] == ["janusz@staff.test"], "names")
+        check("e2e-secret" not in self.dc.logs("gateway"), "secrets in the log")
+
+    @step("services behind the reverse proxy: what the service gets")
+    def what_the_service_gets(self) -> None:
+        self.allow(groups=["staff"], collaborators=["janusz@staff.test"])
+        spoofed = {"Remote-User": "root", "Remote_User": "root", "Remote-Groups": "admins", "remote_groups": "admins",
+                   "Remote-Email": "root@e2e.test", "Remote_Email": "root", "Remote_Name": "root", "X-TinyPKI-Proxy": "x",
+                   "Remote.User": "root"}
+        # what a service could believe because it's behind a reverse proxy
+        untrusted = ["Forwarded", "X-Forwarded-Uri", "X-Forwarded-Prefix", "X-Forwarded-User", "X-Forwarded-Client-Cert", "X-Real-IP",
+                     "X_Real_IP", "X-Client-IP", "True-Client-IP", "X-Original-URL", "X-Rewrite-URL", "X-Remote-User", "X-WebAuth-User",
+                     "X-Auth-Request-Email", "X-User", "X-User-Email", "X-Username", "X-Email", "X-Auth-User", "Http-Remote-User",
+                     "Tailscale-User-Login", "Cf-Access-Authenticated-User-Email", "X-Goog-Authenticated-User-Email",
+                     "X-SSL-Client-Verify", "SSL-Client-Cert", "Client-Cert", "X-Scheme", "Proxy"]
+        got = self.service.json("POST", "/api/x?a=%2F&b=1", cert=self.janusz, body={"a": 1}, headers=spoofed)
+        check((got["method"], got["path"], got["body"]) == ("POST", "/api/x?a=%2F&b=1", '{"a": 1}'), f"{got}")
+        seen = {k: v for k, v in got["headers"].items() if k.startswith("remote") or "tinypki" in k}
+        check(seen == {"remote-user": "janusz@staff.test", "remote-name": "janusz", "remote-email": "janusz@staff.test",
+                       "remote-groups": "staff"}, f"{seen}")
+        check(got["headers"]["host"] == f"{SERVICE_HOST}:{ACCESS_SERVICES_PORT}", f"{got}")
+        kept = {"X-Requested-With": "spoofed", "X-Auth-Token": "spoofed", "X-Client-Version": "spoofed", "Authorization": "spoofed"}
+        got = self.service.json("GET", "/", cert=self.janusz, headers={**kept, **dict.fromkeys(untrusted, "spoofed"),
+                                                                       "X-Forwarded-For": "6.6.6.6", "X-Forwarded-Host": "spoofed",
+                                                                       "X-Forwarded-Proto": "http"})["headers"]
+        check({k for k, v in got.items() if "spoofed" in v} == {k.lower() for k in kept}, f"headers of the client's: {got}")
+        check("6.6.6.6" not in got["x-forwarded-for"] and got["x-forwarded-proto"] == "https", f"{got}")
+        # Over IPv6 all the way. From this machine, Docker always shows its own address, but without IPv6 it would be an IPv4 one
+        addresses = [ipaddress.ip_address(c["Gateway"]) for c in json.loads(
+            run(["docker", "network", "inspect", f"{ACCESS_PROJECT}_edge"]).stdout)[0]["IPAM"]["Config"]]
+        ipv6 = next(str(a) for a in addresses if a.version == 6)
+        context = ssl.create_default_context(cafile=self.https.cafile)
+        context.load_cert_chain(*self.janusz)
+        with socket.create_connection((ipv6, ACCESS_SERVICES_PORT), timeout=20) as sock:
+            with context.wrap_socket(sock, server_hostname=SERVICE_HOST) as conn:
+                conn.sendall(f"GET / HTTP/1.1\r\nHost: {SERVICE_HOST}:{ACCESS_SERVICES_PORT}\r\nConnection: close\r\n\r\n".encode())
+                got = json.loads(conn.makefile("rb").read().partition(b"\r\n\r\n")[2])["headers"]
+        check(ipaddress.ip_address(got["x-forwarded-for"]).version == 6, f"over IPv6: {got}")
+
+        self.check_access_log()
+        # "Connection" names headers that a proxy must not pass on
+        for value in ("close, Remote-User, Remote-Groups", "remote-user", "keep-alive, X-Forwarded-For, Remote-Email, Remote-Name"):
+            # urllib would replace it
+            ctx = ssl.create_default_context(cafile=self.https.cafile)
+            ctx.load_cert_chain(*self.janusz)
+            conn = http.client.HTTPSConnection(SERVICE_HOST, ACCESS_SERVICES_PORT, context=ctx, timeout=20)
+            conn.request("GET", "/", headers={"Connection": value})
+            got = json.loads(conn.getresponse().read())["headers"]
+            conn.close()
+            check({k: v for k, v in got.items() if k.startswith("remote")} == seen and got.get("x-forwarded-for"),
+                  f"Connection: {value}: {got}")
+        got = self.service.json("GET", "/", cert=self.grazyna)["headers"]
+        check((got["remote-user"], got["remote-name"]) == ("grazyna@staff.test", "Grażyna"), f"{got}")
+        self.allow(groups=["staff"], send_identity=False, upstream_host="echo.lan")
+        got = wait_until(lambda: (lambda h: h if h["host"] == "echo.lan" else None)(
+            self.service.json("GET", "/", cert=self.janusz, headers=spoofed)["headers"]), "the new Host header", timeout=60)
+        check(not [k for k in got if k.startswith("remote")], f"{got}")
+
+        def web_socket(cert, lines: str = "Connection: Upgrade\r\nUpgrade: websocket", upgraded_to: str = "websocket") -> tuple[int, bytes]:
+            ctx = ssl.create_default_context(cafile=self.https.cafile)
+            ctx.load_cert_chain(*cert)
+            with socket.create_connection((SERVICE_HOST, ACCESS_SERVICES_PORT), timeout=20) as sock:
+                with ctx.wrap_socket(sock, server_hostname=SERVICE_HOST) as conn:
+                    conn.sendall(f"GET /ws HTTP/1.1\r\nHost: {SERVICE_HOST}:{ACCESS_SERVICES_PORT}\r\n{lines}\r\n\r\n".encode())
+                    stream = conn.makefile("rb")
+                    code = int(stream.readline().split()[1])
+                    answer = b""
+                    while line := stream.readline().strip():
+                        answer += line.lower() + b"\n"
+                    if code != 101:
+                        return code, b""
+                    check(f"upgrade: {upgraded_to}\n".encode() in answer, f"{lines!r}: {answer}")
+                    conn.sendall(b"hello\n")
+                    return code, stream.readline()
+
+        check(web_socket(self.janusz) == (101, b"echo hello\n"), "WebSocket")
+        check(web_socket(self.partner)[0] == 403, "WebSocket without access")
+        # any other protocol could carry requests that nobody checks, with a Remote-User of the client's
+        for lines in ("Upgrade: h2c", "Upgrade: h2c\r\nUpgrade: websocket", "Upgrade: websocket, h2c"):
+            code = web_socket(self.janusz, f"Connection: Upgrade\r\n{lines}", upgraded_to="websocket")[0]
+            check(code == (101 if lines.count("Upgrade:") == 2 else 200), f"{lines!r}: {code}")
+
+        # other websites can make requests with somebody's certificate, but not change anything
+        own = f"https://{SERVICE_HOST}:{ACCESS_SERVICES_PORT}"
+        for headers, foreign in (({"Origin": own}, False), ({"Sec-Fetch-Site": "same-origin", "Origin": "null"}, False),
+                                 ({"Sec-Fetch-Site": "none"}, False), ({"Origin": "https://evil.test"}, True),
+                                 ({"Origin": "null"}, True), ({"Origin": f"https://{SERVICE_HOST}"}, True), ({"Origin": f"{own}.evil.test"}, True),
+                                 ({"Origin": own.replace("https", "http")}, True), ({"Sec-Fetch-Site": "same-site", "Origin": own}, True),
+                                 ({"Sec-Fetch-Site": "cross-site"}, True)):
+            codes = [self.service.request(method, "/", cert=self.janusz, headers=headers)[0] for method in ("GET", "POST", "PUT")]
+            codes.append(web_socket(self.janusz, "\r\n".join(["Connection: Upgrade", "Upgrade: WebSocket",
+                                                              *(f"{k}: {v}" for k, v in headers.items())]))[0])
+            check(codes == ([200, 403, 403, 403] if foreign else [200, 200, 200, 101]), f"{headers}: {codes}")
+        self.allow(groups=["staff"], foreign_requests=True)
+        wait_until(lambda: self.service.request("POST", "/", cert=self.janusz, headers={"Origin": "https://evil.test"})[0] == 200,
+                   "requests from other websites to be accepted", timeout=60)
+        check(web_socket(self.janusz, "Connection: Upgrade\r\nUpgrade: websocket\r\nOrigin: https://evil.test")[0] == 101, "WebSocket")
+
+        # a certificate issued by TinyPKI, and an upstream with TLS
+        self.tls_service = Http(self.admin("POST", "services", 201, name="Wiki", **self.tls, groups=["staff"])["url"], self.https.cafile)
+        wait_until(lambda: b"keys" in self.tls_service.request("GET", "/oidc/jwks", cert=self.janusz)[1], "the mock behind TLS", timeout=60)
+        openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-subj", "/CN=Other",
+                "-keyout", os.path.join(self.workdir, "other.key"), "-out", os.path.join(self.workdir, "other.pem"))
+        self.admin("PUT", "services/Wiki", **{**self.tls, "upstream_ca": open(os.path.join(self.workdir, "other.pem")).read()}, groups=["staff"])
+        wait_until(lambda: self.status_of(self.janusz, self.tls_service) == 502, "an unknown CA to be refused", timeout=60)
+
+        # settings that Caddy would refuse, from before they were checked: only this service isn't published
+        for upstream in ("http://10.0.0.1:443", "http://a {\n}"):
+            self.dc("exec", "-T", "db", "psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "tinypki", "-c",
+                    f"UPDATE service SET upstream = '{upstream}' WHERE name = 'Wiki'")
+            self.allow(groups=["staff"], foreign_requests=False)
+            wait_until(lambda: self.service.request("POST", "/", cert=self.janusz, headers={"Origin": "https://evil.test"})[0] == 403,
+                       "the other service to change", timeout=60)
+            found = {s["name"]: s["problem"] for s in self.admin("GET", "services")["services"]}
+            check("can't use these settings" in (found.pop("Wiki") or "") and not any(found.values()), str(found))
+            self.allow(groups=["staff"], foreign_requests=True)
+            wait_until(lambda: self.service.request("POST", "/", cert=self.janusz, headers={"Origin": "https://evil.test"})[0] == 200,
+                       "the other service to change back", timeout=60)
+
+        self.admin("PUT", "services/Wiki", **{**self.tls, "upstream_ca": open(os.path.join(self.workdir, "other.pem")).read()}, groups=["staff"])
+        wait_until(lambda: self.status_of(self.janusz, self.tls_service) == 502, "the service to be published again", timeout=60)
+
+        # one service's connection isn't good for another one's hostname, whoever it belongs to
+        check(self.tls_service.request("GET", "/", cert=self.janusz, headers={"Host": SERVICE_HOST})[0] == 421, "Host of another service")
+        check_gateway(self.dc)
+        # other spellings are removed by the reverse proxy; the DMZ would refuse them (its own tests)
+        for name in ("Remote.User", "remote.groups", "REMOTE_USER", "X_TinyPKI_Proxy"):
+            status, content, _ = self.service.request("GET", "/", cert=self.janusz, headers={name: "spoofed"})
+            check(status == 400 or b"spoofed" not in content, f"{name} from outside: {status} {content[:500]!r}")
+        # over plain HTTP, only the public CA's question is passed on, and only while a reverse proxy waits for it
+        for name in (SERVICE_HOST, ACCESS_HOST, "other.e2e.test"):
+            for path in ("/", "/a?b=1", "/.well-known/acme-challenge/x", "/.well-known/acme-challenge/../../"):
+                check(redirected(Http(f"http://{ACCESS_HOST}:{ACCESS_HTTP_PORT}", None), path, ACCESS_SERVICES_PORT, name),
+                      f"plain HTTP: {name}, {path}")
+        # asking is only for the reverse proxy
+        path = f"/internal/gateway/authorize?hostname={SERVICE_HOST}"
+        status, content, _ = self.https.request("GET", path, cert=self.janusz)
+        check(status == 404, f"at the portal: {status} {content[:200]!r}")
+        probe = self.dc("exec", "-T", "webapp", "python3", "-c", "import http.client\nc = http.client.HTTPConnection('127.0.0.1', 8080)\n"
+                        f"c.request('GET', '{path}')\nprint(c.getresponse().status)").stdout.strip()
+        check(probe == "401", f"without the token: {probe}")
+
+    @step("services behind the reverse proxy: the panel, revocation, leftovers")
+    def panel_revocation_and_leftovers(self) -> None:
+        me = self.https.json("GET", "/api/me", cert=self.janusz)
+        check([s["name"] for s in me["services"]] == ["Grafana / main", "Wiki"] and me["role"] is None, f"{me}")
+        check(me["version"] is None, "TinyPKI's version is only for the panel's users")
+        check(self.https.json("GET", "/api/me", cert=self.partner)["services"] == [], "nothing for others")
+        check(self.https.request("GET", "/api/services", cert=self.janusz)[0] in (401, 403), "only for administrators")
+        access = {s["service"]: s for s in self.admin("GET", f"x509/certs/{serial_of(self.janusz[0])}/services")["services"]}
+        check(access["Wiki"]["allowed"] and access["Wiki"]["groups"] == ["staff"], f"{access}")
+        access = self.admin("GET", f"x509/certs/{serial_of(self.partner[0])}/services")["services"]
+        check([(s["allowed"], s["trusted_provisioner"]) for s in access] == [(False, False)] * 2, f"{access}")
+        self.admin("GET", "x509/certs/1/services", 404)
+
+        check(self.status_of(self.janusz) == 200, "before revoking")
+        self.admin("POST", "x509/revoke", serial_no=serial_of(self.janusz[0]), reason="superseded")
+        check(self.status_of(self.janusz) == 401 and self.status_of(self.grazyna) == 200, "revoked")
+        self.admin("DELETE", "access-groups/staff", 400)
+        self.admin("DELETE", "blueprints/staff", 400)
+        self.admin("DELETE", "identity-providers/GitHub", 400)
+        out = self.dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", check_rc=False).stdout
+        check("2 published through the reverse proxy" in out, out)
+        self.allow(groups=["staff"], enabled=False)
+        wait_until(lambda: not self.reachable(self.service), "Caddy to stop serving it", timeout=60)
+
+        # nobody gets in while TinyPKI doesn't answer, and Caddy also starts with services it can't use
+        self.dc("stop", "webapp")
+        check(self.status_of(self.grazyna, self.tls_service) in (502, 503), "TinyPKI is down")
+        # the reverse proxies log requests that nothing answers
+        self.dc("stop", "dmz")
+        unused = "code=unused-code-1&state=unused-state-1"
+        check(self.https.request("GET", f"/public/api/redeem/callback?{unused}&iss=x")[0] in (502, 503), "the DMZ is down")
+        check(self.https.request("GET", f"/api/identity-provider-test/callback?{unused}", cert=self.adm)[0] in (502, 503), "the webapp is down")
+        for name, path in (("caddy-portal", "/public/api/redeem/callback"), ("caddy-admin", "/api/identity-provider-test/callback")):
+            wait_until(lambda: path in self.dc.logs(name), f"{name} to log the request", timeout=20, interval=0.5)
+        # with what providers send browsers back with, somebody signs in
+        check(len(Browser.answers) > 20, f"answers of providers: {len(Browser.answers)}")
+        for name in ("webapp", "dmz", "caddy-portal", "caddy-admin", "gateway"):
+            logs = self.dc.logs(name)
+            leaked = [v for v in (*Browser.answers, "unused-code-1", "unused-state-1") if v in logs]
+            check(not leaked, f"{name}: {len(leaked)} answers of providers are in its log, e.g. {leaked[:1]}")
+        logs = self.dc.logs("webapp")
+        check("/public/api/redeem/callback" in logs and "/sign-in?provider=" in logs, "other addresses are logged completely")
+        self.dc("start", "dmz", "webapp")
+        wait_until(lambda: self.https.request("GET", "/public/healthz")[0] == 200, "the webapp", interval=0.5)
+        self.dc("exec", "-T", "webapp", "sh", "-c", "echo 'broken {' > /run/tinypki/gateway/gateway.caddy")
+        self.dc("restart", "gateway")
+        wait_until(lambda: "starting without them" in self.dc.logs("gateway"), "Caddy's log", timeout=60)
+        check(self.https.request("GET", "/public/healthz")[0] == 200, "the portal doesn't depend on it")
+        for name in ("Grafana%20%2F%20main", "Wiki"):
+            self.admin("DELETE", f"services/{name}", 204)
+        files = self.dc("exec", "-T", "webapp", "sh", "-c", "ls /run/tinypki/gateway; cat /run/tinypki/gateway/gateway.caddy").stdout
+        check("service-" not in files and "{" not in files, f"leftovers: {files}")
+        for name in ("staff", "github", "sales", "not-both"):
+            self.admin("DELETE", f"access-groups/{name}", 204)
+        # after starting without the services, they come back once they work
+        self.admin("POST", "services", 201, name="Again", **self.plain, collaborators=["grazyna@staff.test"])
+        wait_until(lambda: self.status_of(self.grazyna) == 200, "a service after the failure", timeout=60)
+        self.admin("DELETE", "services/Again", 204)
+
+    @step("invitations with additional verification")
+    def verified_invitations(self) -> None:
+        check(self.admin("GET", "invitation-options") == {"identity_providers": ["GitHub", "Work / SSO"],
+                                                          "disabled_identity_providers": [], "email": True, "phone": True}, "options")
+        for wrong, expect in (({"verify_phone": "123456789"}, 422), ({"verify_email": "nobody"}, 422),
+                              ({"sign_in": {"provider": "missing"}}, 400),
+                              ({"sign_in": {"provider": "GitHub", "username": "a", "email": "a@e2e.test"}}, 422)):
+            self.invite("guests", expect=expect, **to_email("eve@e2e.test"), **wrong)
+        inv = self.invite("guests", **to_email("eve@e2e.test"), verify_email="Eve@e2e.test", verify_phone="+48 123-456-789",
+                          sign_in={"provider": "GitHub", "username": "Eve"})
+        browser = Browser(self.https)
+        init = browser.redeem("POST", "init", redeem_code=inv["redeem_code"])
+        check(init["token"] is None and init["requirements"] is None, f"the code alone isn't enough: {init}")
+        check([s["type"] for s in init["steps"]] == ["SIGN_IN", "EMAIL", "PHONE"], f"{init}")
+        check("eve" not in json.dumps(init) and "456" not in json.dumps(init), f"addresses must not be shown: {init}")
+        check(code_of(browser.redeem("POST", "start", 403)) == "STEPS_MISSING", "nothing done yet")
+        browser.redeem("POST", "send-code", 404, step=init["steps"][2]["id"])  # signing in comes first
+        session = browser.sign_in(gh_user(5, "mallory"))
+        check("mallory" in session["error"] and session["account"] is None, f"another account: {session}")
+        session = browser.sign_in(gh_user(6, "eve"))
+        # GitHub vouches for the address
+        check(session["error"] is None and [s["type"] for s in session["steps"]] == ["PHONE"], f"{session}")
+        check(session["steps"][0]["hint"] == "+48 ••• 789", f"{session}")
+        browser.confirm(session["steps"][0], "+48123456789")
+        # what this browser has proven doesn't count for another one with the same code
+        thief = Browser(self.https)
+        check(len(thief.redeem("POST", "init", redeem_code=inv["redeem_code"])["steps"]) == 3, "another browser")
+        self.eve = browser.collect(self.workdir, "eve", "/", "email:eve@e2e.test")
+        check(not thief.redeem("GET", "session")["active"], "redeemed in the meantime")
+        listed = {i["id"]: i for i in self.admin("GET", "invitations")["invitations"]}[inv["id"]]
+        check((listed["created_by"], listed["account"], listed["verify_phone"], listed["self_service"])
+              == ("tinyadmin", "eve (GitHub)", "+48123456789", False), f"{listed}")
+        # by a SAN with its type
+        for subject, expected in (("email:eve@e2e.test", True), ("dns:eve@e2e.test", False)):
+            found = self.admin("GET", "invitations?" + urllib.parse.urlencode({"subject": subject}))["invitations"]
+            check((inv["id"] in [i["id"] for i in found]) == expected, f"invitations of {subject!r}: {found}")
+
+        # by the account's address, which the provider doesn't vouch for
+        inv = self.invite("guests", **to_email("kim@e2e.test"), sign_in={"provider": "GitHub", "email": "kim@e2e.test"})
+        browser = Browser(self.https)
+        browser.redeem("POST", "init", redeem_code=inv["redeem_code"])
+        check(browser.sign_in(gh_user(7, "joe"))["error"], "another address")
+        session = browser.sign_in(gh_user(8, "kim", verified=False))
+        check([s["type"] for s in session["steps"]] == ["EMAIL"], f"unverified address: {session}")
+        browser.confirm(session["steps"][0], "kim@e2e.test")
+        check(browser.redeem("GET", "session")["steps"] == [], "verified")
+        # deleting the invitation ends it
+        self.admin("DELETE", f"invitations/{inv['id']}", 204)
+        browser.redeem("POST", "start", 403)
+
+        # wrong codes count for the invitation, whichever code and browser they are entered for
+        inv = self.invite("guests", **to_email("guess@e2e.test"), verify_email="guess@e2e.test", verify_phone="+48 500 600 700")
+        browsers = [Browser(self.https), Browser(self.https)]
+        for browser, (number, to) in zip(browsers, enumerate(("guess@e2e.test", "+48500600700"))):
+            id_ = browser.redeem("POST", "init", redeem_code=inv["redeem_code"])["steps"][number]["id"]
+            browser.redeem("POST", "send-code", 204, step=id_)
+            right = browser.sent_code(to)
+            wrong = "000000" if right != "000000" else "000001"
+            for _ in range(2):
+                check(code_of(browser.redeem("POST", "verify-code", 400, step=id_, code=wrong)) == "CODE_WRONG", "wrong code")
+        check(code_of(browser.redeem("POST", "verify-code", 403, step=id_, code=wrong)) == "TOO_MANY_WRONG_CODES", "the fifth")
+        check(code_of(browser.redeem("POST", "verify-code", 403, step=id_, code=right)) == "REDEEM_CODE_EXPIRED", "right code")
+        check(code_of(Browser(self.https).redeem("POST", "init", 403, redeem_code=inv["redeem_code"])) == "REDEEM_CODE_EXPIRED",
+              "the invitation code")
+        listed = {i["id"]: i for i in self.admin("GET", "invitations")["invitations"]}[inv["id"]]
+        check(listed["status"] == "EXCEPTION" and "wrong one-time codes" in listed["error_message"], f"{listed}")
+
+        # a message that can't be sent doesn't use up the next attempt
+        inv = self.invite("guests", **to_email("sms@e2e.test"), verify_phone="+15005550001")
+        browser = Browser(self.https)
+        id_ = browser.redeem("POST", "init", redeem_code=inv["redeem_code"])["steps"][0]["id"]
+        for _ in range(2):
+            check(code_of(browser.redeem("POST", "send-code", 502, step=id_)) == "MESSAGE_NOT_SENT", "Twilio's error")
+
+    @step("operators")
+    def operators(self) -> None:
+        check(code_of(self.admin("PUT", "admins/tinyadmin/role", 400, role="OPERATOR")) == "LAST_ADMIN", "last administrator")
+        inv = self.invite("operators", **named("olga"))
+        check(inv["grants_role"] == "OPERATOR", f"{inv}")
+        check("another role" in self.invite("admin", expect=409, **named("olga"))["error"]["message"], "other role")
+        self.olga = redeem_client_side(self.https, self.workdir, inv["redeem_code"], "olga", "/CN=olga", "DNS:olga")
+        check(self.https.json("GET", "/api/me", cert=self.olga)["role"] == "OPERATOR", "role")
+
+        for path in ("x509/certs", f"x509/certs/{serial_of(self.adm[0])}", "x509/authorities", "invitations", "accounts", "index/status"):
+            self.admin("GET", path, cert=self.olga)
+        check([b["name"] for b in self.admin("GET", "blueprints", cert=self.olga)["blueprints"]] == ["guests"], "blueprints")
+        for path in ("admins", "provisioners", "identity-providers", "identity-provider-test", "key-algorithms", "step-ca",
+                     "step-ca/crl", "step-ca/provisioners", "step-ca/policy", "step-ca/admins"):
+            status, content, _ = self.https.request("GET", f"/api/{path}", cert=self.olga)
+            check(status in (403, 404) and (status == 404 or b"ADMIN_ROLE_REQUIRED" in content), f"{path}: {status}")
+        self.admin("PUT", "admins/olga/role", 403, self.olga, role="ADMIN")
+        self.admin("POST", "blueprints", 403, self.olga, name="mine", **self.blueprint)
+        self.admin("DELETE", "blueprints/guests", 403, self.olga)
+        check("Operators" in self.invite("members", self.olga, 403, **named("x.lan"))["error"]["message"], "blueprint not for operators")
+        self.invite("admin", self.olga, 403, **named("olga2"))
+        self.invite("operators", self.olga, 403, **named("olga2"))
+        inv = self.invite("guests", self.olga, **to_email("fay@e2e.test"))
+        fay = redeem_client_side(self.https, self.workdir, inv["redeem_code"], "fay", "/", "email:fay@e2e.test")
+        pending = self.invite("admin", **named("second"))["id"]
+        check("panel" in self.admin("DELETE", f"invitations/{pending}", 403, self.olga)["error"]["message"], "panel invitation")
+        self.admin("DELETE", f"invitations/{self.invite('guests', self.olga, **to_email('gus@e2e.test'))['id']}", 204, self.olga)
+
+        def revoke(cert, who, expect: int = 200):
+            return self.admin("POST", "x509/revoke", expect, who, serial_no=serial_of(cert[0]), reason="superseded")
+
+        for protected in (self.adm, self.olga):
+            check(code_of(revoke(protected, self.olga, 403)) == "PANEL_USER_PROTECTED", "panel user's certificate")
+        revoke(fay, self.olga)
+
+    @step("blocking an account revokes its certificates")
+    def blocking_an_account(self) -> None:
+        accounts = {(a["provider_name"], a["username"], a["subject"]): a for a in self.admin("GET", "accounts", cert=self.olga)["accounts"]}
+        ann_account = accounts["GitHub", "ann", "1"]
+        check(len(ann_account["valid_certificates"]) == 2, f"{ann_account}")
+        check([a["username"] for a in self.admin("GET", "accounts?search=EVE@")["accounts"]] == ["eve"], "search")
+        ready = Browser(self.https)
+        ready.sign_in(self.ann, "GitHub")
+        self.admin("POST", f"accounts/{ann_account['id']}/block", 204, self.olga)
+        check(self.admin("GET", "accounts?search=ann@")["accounts"][0]["valid_certificates"] == [], "revoked")
+        status, content, _ = self.https.request("GET", "/api/me", cert=self.ann_cert)
+        check(status == 401 and b"CLIENT_CERT_REVOKED" in content, f"revoked certificate: {status} {content[:200]!r}")
+        check(code_of(ready.redeem("POST", "start", 403, blueprint="members")) == "ACCOUNT_BLOCKED", "signed in before")
+        check("any more" in Browser(self.https).sign_in(self.ann, "GitHub")["error"], "signs in again")
+        self.admin("POST", f"accounts/{ann_account['id']}/unblock", 204, self.olga)
+        check(ready.sign_in(self.ann, "GitHub")["offers"][0]["problem"] is None, "unblocked")
+        # between signing in and getting the certificate
+        init = ready.redeem("POST", "start", blueprint="members")
+        self.admin("POST", f"accounts/{ann_account['id']}/block", 204, self.olga)
+        _, csr = new_csr(self.workdir, "late", "/CN=ann", "email:ann@e2e.test")
+        check(ready.request("POST", "/public/api/redeem/client-side",
+                            body={"token": init["token"], "csr": open(csr).read()})[0] == 403, "blocked in the meantime")
+        check(serial_of(self.eve[0]) in next(a for a in self.admin("GET", "accounts")["accounts"]
+                                             if a["username"] == "eve")["valid_certificates"], "others keep theirs")
+
+        self.admin("PUT", "admins/olga/role", 204, role="ADMIN")
+        self.admin("GET", "admins", cert=self.olga)
+        self.admin("PUT", "admins/olga/role", 204, role="OPERATOR")
+        self.admin("GET", "admins", 403, self.olga)
+
+    @step("deleting identity providers ends access through them")
+    def deleting_identity_providers(self) -> None:
+        def certificates(username: str) -> list[str]:
+            return next(a for a in self.admin("GET", "accounts")["accounts"] if a["username"] == username)["valid_certificates"]
+
+        def self_service_of(name: str):
+            return next(b for b in self.admin("GET", "blueprints")["blueprints"] if b["name"] == name)["self_service"]
+
+        path = "identity-providers/Work%20%2F%20SSO"
+        zoe_browser = Browser(self.https)
+        zoe_browser.sign_in(self.zoe, "Work / SSO")
+        check(self.admin("GET", f"{path}/usage") == {"blueprints": ["it"], "pending_invitations": 0, "valid_certificates": 1,
+                                                     "panel_certificates": 0}, "usage")
+        self.admin("DELETE", path, 204)
+        check(self_service_of("it") is None and self_service_of("members"), "only this provider's blueprint")
+        check(len(certificates("zoe")) == 1, "certificates stay valid")
+        zoe_browser.redeem("POST", "start", 403, blueprint="it")
+
+        # a panel user's certificate, a certificate about to be issued, and an invitation that is half-way redeemed
+        inv = self.invite("operators", **named("otto"), sign_in={"provider": "GitHub", "username": "otto"})
+        browser = Browser(self.https)
+        browser.redeem("POST", "init", redeem_code=inv["redeem_code"])
+        browser.sign_in(gh_user(9, "otto"))
+        otto = browser.collect(self.workdir, "otto", "/CN=otto", "DNS:otto")
+        late, half = Browser(self.https), Browser(self.https)
+        late.sign_in(gh_user(10, "lea", "staff"), "GitHub")
+        init = late.redeem("POST", "start", blueprint="members")
+        half.redeem("POST", "init", redeem_code=self.invite("guests", **to_email("hal@e2e.test"), sign_in={
+            "provider": "GitHub", "username": "hal"})["redeem_code"])
+        check(half.sign_in(gh_user(11, "hal"))["error"] is None, "signed in")
+        usage = self.admin("GET", "identity-providers/GitHub/usage")
+        check(usage == {"blueprints": ["members"], "pending_invitations": 1, "valid_certificates": 1,
+                        "panel_certificates": 1}, f"{usage}")
+        self.admin("DELETE", "identity-providers/GitHub?revoke_certificates=true", 204)
+        check(self_service_of("members") is None and self.admin("GET", "identity-providers")["providers"] == [], "deleted")
+        check(certificates("eve") == [] and len(certificates("otto")) == 1, "revoked, except for panel users")
+        check(self.https.json("GET", "/api/me", cert=otto)["role"] == "OPERATOR", "panel user")
+        _, csr = new_csr(self.workdir, "lea", "/CN=lea", "email:lea@e2e.test")
+        check(late.request("POST", "/public/api/redeem/client-side",
+                           body={"token": init["token"], "csr": open(csr).read()})[0] == 403, "about to be issued")
+        half.redeem("POST", "start", 403)
+        check(Browser(self.https).redeem("GET", "providers") == {"providers": [], "invitations": True}, "no self-service")
+        self.admin("DELETE", "identity-providers/GitHub", 404)
+
+    def switches(self, *on: str, sign_in: tuple[str, ...] = ("OIDC", "OAUTH")) -> None:
+        """Restart the webapp with these switches on and the others off, and with signing in by these protocols."""
+        self.dc.env.update({f"TINYPKI_{name}": "true" if name in on else "" for name in SWITCHES})
+        self.dc.env.update({f"TINYPKI_ENABLE_{name}": "true" if name in sign_in else "" for name in ("OIDC", "OAUTH")})
+        self.dc("up", "-d", "--no-deps", "--wait", "webapp")
+        wait_until(lambda: self.https.request("GET", "/public/healthz")[0] == 200, "the webapp", interval=0.5)
+
+    def issue(self, browser: Browser, init: dict, name: str, subject: str, san: str, expect: int = 200) -> dict:
+        _, csr = new_csr(self.workdir, name, subject, san)
+        return browser.redeem("POST", "client-side", expect, token=init["token"], csr=open(csr).read())
+
+    @step("switches: OpenID Connect and OAuth 2.0")
+    def switch_sign_in(self) -> None:
+        self.admin("POST", "identity-providers", 201, name="Hub", **GITHUB)
+        self.admin("POST", "identity-providers", 201, name="SSO", **OIDC)
+        self.hub = {**self.blueprint, "self_service": {**self.members, "provider": "Hub", "max_certificates": 9}}
+        sso = {**self.blueprint, "self_service": {"provider": "SSO", "subject_alt_names": ["email:{email}"], "conditions": []}}
+        self.admin("POST", "blueprints", 201, name="hub", **self.hub)
+        self.admin("POST", "blueprints", 201, name="sso", **sso)
+        check(self.admin("GET", "me")["disabled_features"] == [], "everything is on")
+
+        # half-way when the switch is thrown: signed in, and with a token that only needs a CSR
+        half, self.late = Browser(self.https), Browser(self.https)
+        half.sign_in(employee(1), "SSO")
+        self.late.sign_in(employee(2), "SSO")
+        self.token = self.late.redeem("POST", "start", blueprint="sso")
+
+        self.switches(sign_in=("OAUTH",))
+        check(self.admin("GET", "me")["disabled_features"] == ["OIDC"], "shown in the panel")
+        check(Browser(self.https).redeem("GET", "providers") == {"providers": ["Hub"], "invitations": True}, "only OAuth 2.0")
+        refused(Browser(self.https).redeem("GET", "sign-in?provider=SSO", 403))
+        check(not half.redeem("GET", "session")["active"], "signed in before")
+        refused(half.redeem("POST", "start", 403, blueprint="sso"))
+        refused(self.issue(self.late, self.token, "sw2", "/", "email:sw2@e2e.test", 403))
+        refused(self.admin("POST", "identity-providers/SSO/test", 403))
+        refused(self.admin("PUT", "identity-providers/SSO", 403, **OIDC))
+        refused(self.admin("PUT", "identity-providers/Hub", 403, **OIDC))
+        refused(self.admin("POST", "identity-providers", 403, name="More", **OIDC))
+        refused(self.admin("POST", "blueprints", 403, name="more", **sso))
+        self.admin("PUT", "blueprints/sso", **{**sso, "not_after": "20d"})  # what is there already may stay
+        options = self.admin("GET", "invitation-options")
+        check((options["identity_providers"], options["disabled_identity_providers"]) == (["Hub"], ["SSO"]), f"{options}")
+        check(len(self.admin("GET", "identity-providers")["providers"]) == 2, "still listed")
+        other = Browser(self.https)
+        other.sign_in(gh_user(21, "sw21", "staff"), "Hub")
+        other.collect(self.workdir, "sw21", "/CN=sw21", "email:sw21@e2e.test", blueprint="hub")
+
+        self.late = Browser(self.https)
+        self.late.sign_in(gh_user(22, "sw22", "staff"), "Hub")
+        self.token = self.late.redeem("POST", "start", blueprint="hub")
+        self.by_hub = self.invite("guests", **to_email("sw23@e2e.test"), sign_in={"provider": "Hub", "username": "sw23"})
+        half = Browser(self.https)
+        callback = half.to_provider(gh_user(24, "sw24", "staff"),
+                                    half.request("GET", "/public/api/redeem/sign-in?provider=Hub")[2]["Location"])
+
+        self.switches(sign_in=("OIDC",))
+        check(Browser(self.https).redeem("GET", "providers") == {"providers": ["SSO"], "invitations": True}, "only OpenID Connect")
+        refused(half.json("GET", callback, expect=403))
+        refused(self.issue(self.late, self.token, "sw22", "/CN=sw22", "email:sw22@e2e.test", 403))
+        refused(Browser(self.https).redeem("POST", "init", 403, redeem_code=self.by_hub["redeem_code"]))
+        refused(self.admin("POST", "identity-providers/Hub/test", 403))
+        other = Browser(self.https)
+        other.sign_in(employee(3), "SSO")
+        other.collect(self.workdir, "sw3", "/", "email:sw3@e2e.test", blueprint="sso")
+
+    @step("switches: certificates without an invitation")
+    def switch_self_service(self) -> None:
+        self.switches("DISABLE_SELF_SERVICE")
+        check(Browser(self.https).redeem("GET", "providers") == {"providers": [], "invitations": True}, "no buttons")
+        for provider in ("Hub", "SSO", "missing"):
+            refused(Browser(self.https).redeem("GET", f"sign-in?provider={provider}", 403))
+        refused(self.issue(self.late, self.token, "sw22", "/CN=sw22", "email:sw22@e2e.test", 403))
+        refused(self.late.redeem("POST", "start", 403, blueprint="hub"))
+        refused(self.admin("POST", "blueprints", 403, name="more", **self.hub))
+        # signing in still counts in addition to an invitation
+        other = Browser(self.https)
+        other.redeem("POST", "init", redeem_code=self.by_hub["redeem_code"])
+        check(other.sign_in(gh_user(23, "sw23"))["error"] is None, "signed in")
+        other.collect(self.workdir, "sw23", "/", "email:sw23@e2e.test")
+
+    @step("switches: invitations")
+    def switch_invitations(self) -> None:
+        self.switches()
+        opened, unused = (self.invite("guests", **to_email(f"{n}@e2e.test")) for n in ("opened", "unused"))
+        guest = Browser(self.https)
+        token = guest.redeem("POST", "init", redeem_code=opened["redeem_code"])
+        self.switches("DISABLE_INVITATIONS")
+        for code in (unused["redeem_code"], "AAAA-AAAA-AAAA-AAAA-AAAA"):
+            refused(Browser(self.https).redeem("POST", "init", 403, redeem_code=code))
+        refused(self.issue(guest, token, "opened", "/", "email:opened@e2e.test", 403))
+        check("turned off" in json.dumps(self.invite("guests", expect=403, **to_email("no@e2e.test"))), "creating")
+        self.admin("GET", "invitations")
+        self.admin("DELETE", f"invitations/{unused['id']}", 204)
+        out = self.dc("exec", "-T", "webapp", "python", "-m", "app.cli", "admin-link", "second", check_rc=False)
+        check(out.returncode == 1 and "TINYPKI_DISABLE_INVITATIONS" in out.stderr, out.stdout + out.stderr)
+        other = Browser(self.https)
+        other.sign_in(employee(4), "SSO")
+        other.collect(self.workdir, "sw4", "/", "email:sw4@e2e.test", blueprint="sso")
+
+        self.switches("DISABLE_INVITATIONS", sign_in=())
+        # correct requests, or the DMZ would refuse them first
+        sent = {"token": "a.b.c.d.e"}
+        step_ = {"step": "0" * 16}
+        for method, path, body in (("POST", "init", {"redeem_code": "AAAA-AAAA-AAAA-AAAA-AAAA"}), ("POST", "start", {}),
+                                   ("POST", "client-side", {**sent, "csr": open(new_csr(self.workdir, "off", "/", "DNS:off.test")[1]).read()}),
+                                   ("POST", "server-side", sent), ("POST", "send-code", step_),
+                                   ("POST", "verify-code", {**step_, "code": "000000"}), ("GET", "sign-in", {}), ("GET", "callback", {})):
+            refused(Browser(self.https).redeem(method, path, 403, **body))
+        check(Browser(self.https).redeem("GET", "providers") == {"providers": [], "invitations": False}, "nothing is left")
+
+    @step("switches: services behind the reverse proxy")
+    def switch_services(self) -> None:
+        self.switches()
+        self.admin("POST", "services", 201, name="Kept", hostname=SERVICE_HOST, upstream="http://echo_service:8000",
+                   collaborators=["tinyadmin"])
+        wait_until(lambda: self.service.request("GET", "/", cert=self.adm)[0] == 200, "the service", timeout=60)
+        self.switches("DISABLE_GATEWAY")
+        wait_until(lambda: not self.reachable(self.service), "Caddy to stop serving it", timeout=60)
+        refused(self.admin("POST", "access-groups", 403, name="more", rules=[]))
+        refused(self.admin("PUT", "services/Kept", 403, hostname=SERVICE_HOST, upstream="http://echo_service:8000"))
+        check(self.admin("GET", "me")["services"] == [], "not offered")
+        check(len(self.admin("GET", "services")["services"]) == 1, "still listed")
+        self.admin("DELETE", "services/Kept", 204)
+
+    @step("switches: a one-time code is always required")
+    def switch_code_required(self) -> None:
+        self.switches()
+        late = Browser(self.https)
+        late.sign_in(employee(5), "SSO")
+        token = late.redeem("POST", "start", blueprint="sso")
+        plain = self.invite("guests", **to_email("plain@e2e.test"))
+        guest = Browser(self.https)
+        guest_token = guest.redeem("POST", "init", redeem_code=plain["redeem_code"])
+        self.switches("REQUIRE_CODE")
+        check(self.admin("GET", "me")["code_required"] is True, "shown in the panel")
+        # tokens and invitations from before
+        refused(self.issue(late, token, "sw5", "/", "email:sw5@e2e.test", 403), "STEPS_MISSING")
+        refused(self.issue(guest, guest_token, "plain", "/", "email:plain@e2e.test", 403), "CODE_REQUIRED")
+        refused(Browser(self.https).redeem("POST", "init", 403, redeem_code=plain["redeem_code"]), "CODE_REQUIRED")
+        for sign_in in ({}, {"sign_in": {"provider": "Hub", "username": "x"}}):
+            check("one-time code" in json.dumps(self.invite("guests", expect=403, **to_email("no@e2e.test"), **sign_in)), "no address")
+        # the provider vouches for the address, and it still takes a code
+        for user, provider, name, subject in ((employee(6), "SSO", "sw6", "/"), (gh_user(27, "sw27", "staff"), "Hub", "sw27", "/CN=sw27")):
+            browser = Browser(self.https)
+            offer = next(o for o in browser.sign_in(user, provider)["offers"])
+            check([s["type"] for s in offer["steps"]] == ["EMAIL"], f"{offer}")
+            refused(browser.redeem("POST", "start", 403, blueprint=offer["blueprint"]), "STEPS_MISSING")
+            browser.confirm(offer["steps"][0], f"{name}@e2e.test")
+            browser.collect(self.workdir, name, subject, f"email:{name}@e2e.test", blueprint=offer["blueprint"])
+        # also if the address isn't in the certificate; an account without one gets nothing
+        self.admin("POST", "blueprints", 201, name="usernames", **self.blueprint, self_service={
+            "provider": "SSO", "common_name": "{username}", "subject_alt_names": ["dns:{username}.e2e.test"], "conditions": []})
+        offers = {o["blueprint"]: o for o in Browser(self.https).sign_in(employee(7), "SSO")["offers"]}
+        check([s["type"] for s in offers["usernames"]["steps"]] == ["EMAIL"], f"{offers}")
+        check(offers["usernames"]["subject_alt_names"] == ["dns:sw7.e2e.test"], f"{offers}")
+        # a username with a dot could be the name of any host, unless a domain follows
+        dotted = {**employee(9), "claims": {"preferred_username": "intranet.corp"}}
+        for template, names in (("dns:{username}", []), ("dns:{username}.test", []), ("dns:{id}.{username}", []),
+                                ("dns:{username}.users.e2e.test", ["dns:intranet.corp.users.e2e.test"])):
+            self.admin("PUT", "blueprints/usernames", **self.blueprint, self_service={
+                "provider": "SSO", "common_name": "{username}", "subject_alt_names": [template], "conditions": []})
+            offer = next(o for o in Browser(self.https).sign_in(dotted, "SSO")["offers"] if o["blueprint"] == "usernames")
+            check((offer["subject_alt_names"], bool(offer["problem"])) == (names, not names), f"{template}: {offer}")
+        self.admin("PUT", "blueprints/usernames", **self.blueprint, self_service={
+            "provider": "SSO", "common_name": "{username}", "subject_alt_names": ["dns:{username}.e2e.test"], "conditions": []})
+        browser = Browser(self.https)
+        offers = browser.sign_in({"sub": "sw-8", "claims": {"preferred_username": "sw8"}, "userinfo": {}}, "SSO")["offers"]
+        check([(o["blueprint"], bool(o["problem"]), o["steps"]) for o in offers] == [("usernames", True, [])], f"{offers}")
+        refused(browser.redeem("POST", "start", 403, blueprint="usernames"), "CODE_REQUIRED")
+        inv = self.invite("guests", **to_email("coded@e2e.test"), verify_phone="+48 700 100 200")
+        browser = Browser(self.https)
+        init = browser.redeem("POST", "init", redeem_code=inv["redeem_code"])
+        check(init["token"] is None, "the code of the invitation isn't enough")
+        browser.confirm(init["steps"][0], "+48700100200")
+        browser.collect(self.workdir, "coded", "/", "email:coded@e2e.test")
+        link = ("exec", "-T", "webapp", "python", "-m", "app.cli", "admin-link", "second")
+        out = self.dc(*link, check_rc=False)
+        check(out.returncode == 1 and "--email" in out.stderr, out.stdout + out.stderr)
+        out = self.dc(*link, "--email", "second@e2e.test", check_rc=False)
+        check(out.returncode == 0 and "Enter the code" in out.stdout, out.stdout + out.stderr)
+
+    @step("switches: a value that isn't clear stops the start")
+    def unclear_switch(self) -> None:
+        out = self.dc("run", "--rm", "--no-deps", "-e", "TINYPKI_ENABLE_OIDC=maybe", "webapp", "python", "-c", "import app.config",
+                      check_rc=False)
+        check(out.returncode != 0 and "TINYPKI_ENABLE_OIDC" in out.stderr, out.stdout + out.stderr)
+        self.switches()
+
+    @step("doctor, and the database's schema")
+    def doctor_and_schema(self) -> None:
+        out = self.dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", "--deep", check_rc=False)
+        check(out.returncode == 0 and "operator" in out.stdout and "accepts the connection" in out.stdout,
+              out.stdout + out.stderr)
+        events = [json.loads(line) for line in self.dc("exec", "-T", "webapp", "python", "-m", "app.cli", "audit").stdout.splitlines()]
+        services = [e for e in events if e["event"] == "Service used"]
+        check(services and len({(e["serial_no"], e["hostname"], e["time"][:13]) for e in services}) <= len(services) < 100, f"{services}")
+        for event in ("Access to a service refused", "Account blocked", "Account blocked after too many wrong one-time codes",
+                      "Certificate requested without an invitation", "Service created", "Role of a panel user changed"):
+            check(any(e["event"] == event for e in events), f"no event: {event}")
+        # the migrations create what the models describe
+        out = self.dc("exec", "-T", "webapp", "alembic", "check", check_rc=False)
+        check(out.returncode == 0, out.stdout + out.stderr)

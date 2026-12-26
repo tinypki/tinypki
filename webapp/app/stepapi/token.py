@@ -1,6 +1,7 @@
 """One-time tokens (OTT) that authorize requests to Step CA with a JWK provisioner's key."""
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import jwt
 from jwcrypto.common import base64url_decode
@@ -14,7 +15,7 @@ _EC_ALGORITHMS = {"P-256": "ES256", "P-384": "ES384", "P-521": "ES512"}
 _RSA_ALGORITHMS = ("RS256", "RS384", "RS512", "PS256", "PS384", "PS512")
 _MIN_RSA_BITS = 2048
 
-_KEY_CLASSES = {"EC": ECAlgorithm, "RSA": RSAAlgorithm, "OKP": OKPAlgorithm}
+_KEY_CLASSES: dict[str, Any] = {"EC": ECAlgorithm, "RSA": RSAAlgorithm, "OKP": OKPAlgorithm}
 
 
 def _rsa_bits(key: dict) -> int:
@@ -35,7 +36,7 @@ def describe_key(key: dict) -> str:
 def _find_algorithm(key: dict) -> str | None:
     match key.get("kty"):
         case "EC":
-            return _EC_ALGORITHMS.get(key.get("crv"))
+            return _EC_ALGORITHMS.get(key.get("crv", ""))
         case "RSA" if _rsa_bits(key) >= _MIN_RSA_BITS:
             # Step CLI's default, unless the key says otherwise
             return key["alg"] if key.get("alg") in _RSA_ALGORITHMS else "RS256"

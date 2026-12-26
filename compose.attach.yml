@@ -398,7 +398,9 @@ configs:
     # TinyPKI issues the certificate (server.pem holds the chain and the key); Caddy reloads it when it's renewed
     content: |
       set -eu
-      export PROXY_AUTH_TOKEN="$$(cat /run/secrets/proxy/proxy_auth_token)"
+      # apart from "export", which would hide that there is no such file
+      PROXY_AUTH_TOKEN="$$(cat /run/secrets/proxy/proxy_auth_token)"
+      export PROXY_AUTH_TOKEN
       config="--config /etc/caddy/Caddyfile --adapter caddyfile"
       until [ -s /run/tinypki/admin/server.pem ]; do
         echo "Waiting for TinyPKI to issue the certificate (after bootstrap)"
@@ -560,7 +562,9 @@ configs:
     # Caddy reloads the certificate from TinyPKI, or the wildcard one, when it's renewed
     content: |
       set -eu
-      export PROXY_AUTH_TOKEN="$$(cat /run/secrets/proxy/proxy_auth_token)"
+      # apart from "export", which would hide that there is no such file
+      PROXY_AUTH_TOKEN="$$(cat /run/secrets/proxy/proxy_auth_token)"
+      export PROXY_AUTH_TOKEN
       config="--config /etc/caddy/Caddyfile --adapter caddyfile"
       # an empty line in the Caddyfile unless it's turned on
       case "$$(echo "$$TINYPKI_PORTAL_HSTS" | tr A-Z a-z)" in
@@ -708,7 +712,9 @@ configs:
     # service-*.pem) change. If it can't start with them, it starts without, and they come back once they work
     content: |
       set -eu
-      export PROXY_AUTH_TOKEN="$$(cat /run/secrets/proxy/proxy_auth_token)"
+      # apart from "export", which would hide that there is no such file
+      PROXY_AUTH_TOKEN="$$(cat /run/secrets/proxy/proxy_auth_token)"
+      export PROXY_AUTH_TOKEN
       config="--config /etc/caddy/Caddyfile --adapter caddyfile"
       . /usr/local/lib/tinypki/public-acme
       until [ -s /run/tinypki/gateway/roots.pem ] && [ -s /run/tinypki/gateway/intermediates.pem ]; do

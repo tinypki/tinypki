@@ -87,7 +87,7 @@ class CertificateDetailsOut(CertificateOut):
 def _describe(cert_pem: str, serial_no: str) -> Optional[CertificateDetails]:
     try:
         return describe_certificate(x509.load_pem_x509_certificate(cert_pem.encode("ascii")))
-    except Exception as e:  # noqa: whatever is wrong with the certificate, the rest is worth showing
+    except Exception as e:  # whatever is wrong with the certificate, the rest is worth showing
         app_logger.warning("Unable to describe a certificate", serial_no=serial_no, error=f"{e.__class__.__name__}: {e}")
         return None
 
@@ -105,7 +105,7 @@ class AuthorityOut(BaseModel):
         description="Everything else the certificate contains; null if TinyPKI can't read it")
 
     @classmethod
-    def of(cls, cert: x509.Certificate, type_: str) -> "AuthorityOut":
+    def of(cls, cert: x509.Certificate, type_: Literal["ROOT", "INTERMEDIATE"]) -> "AuthorityOut":
         pem = cert.public_bytes(Encoding.PEM).decode("ascii")
         serial_no = str(cert.serial_number)
 
@@ -173,18 +173,11 @@ def route_api_list_x509_certificates(
     """
     cursor, count_certificates, certificates = common_list_x509_certificates(session, search, page_no, cursor)
 
-    return CertificateListResponse(**{
-        "pages": PaginationInfo(**{
-            "page_no": page_no,
-            "page_count": math.ceil(count_certificates / CERTS_PER_PAGE),
-            "page_size": CERTS_PER_PAGE,
-            "cursor": cursor
-        }),
-        "result": CertificateListResult(**{
-            "count": count_certificates,
-            "data": certificates,
-        })
-    })
+    return CertificateListResponse(
+        pages=PaginationInfo(page_no=page_no, page_count=math.ceil(count_certificates / CERTS_PER_PAGE), page_size=CERTS_PER_PAGE,
+                             cursor=cursor),
+        result=CertificateListResult(count=count_certificates, data=[CertificateOut.model_validate(c) for c in certificates]),
+    )
 
 
 @router.get(
@@ -213,13 +206,11 @@ async def route_api_list_x509_authorities() -> AuthoritiesResponse:
     Step CA's root and intermediate certificates. Without signing in, they are available as
     `/public/api/roots.pem` and `/public/api/intermediates.pem`.
     """
-    authorities = []
+    roots = x509.load_pem_x509_certificates((await cached_upstream_request("/roots.pem")).body)
+    intermediates = x509.load_pem_x509_certificates((await cached_upstream_request("/intermediates.pem")).body)
 
-    for type_, path in (("ROOT", "/roots.pem"), ("INTERMEDIATE", "/intermediates.pem")):
-        certs = x509.load_pem_x509_certificates((await cached_upstream_request(path)).body)
-        authorities += [AuthorityOut.of(cert, type_) for cert in certs]
-
-    return AuthoritiesResponse(authorities=authorities)
+    return AuthoritiesResponse(authorities=[AuthorityOut.of(cert, "ROOT") for cert in roots]
+                               + [AuthorityOut.of(cert, "INTERMEDIATE") for cert in intermediates])
 
 
 class RevocationReasonKey(str, Enum):
@@ -313,4 +304,4 @@ def route_api_x509_revoked(session: SessionDep) -> list[RevokedCertificateOut]:
     """
     List all revoked certificates.
     """
-    return list(session.exec(select(Revocation)).all())
+    return [RevokedCertificateOut.model_validate(r) for r in session.exec(select(Revocation)).all()]

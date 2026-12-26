@@ -1,9 +1,9 @@
-from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlmodel import Session
 
+from .util import utc_now
 from ..dbmodels.tinypki import TinySetting
 from ..dependencies import engine
 
@@ -18,7 +18,7 @@ def get_setting(key: str) -> Optional[dict]:
 
 
 def set_setting(key: str, value: dict) -> None:
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = utc_now()
 
     with Session(engine) as session:
         session.exec(
@@ -31,7 +31,7 @@ def set_setting(key: str, value: dict) -> None:
 
 def set_setting_if_absent(key: str, value: dict) -> dict:
     """Store the value unless the key exists already; returns the value that ends up stored."""
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = utc_now()
 
     with Session(engine) as session:
         session.exec(
@@ -41,4 +41,4 @@ def set_setting_if_absent(key: str, value: dict) -> dict:
         )
         session.commit()
 
-    return get_setting(key)
+    return get_setting(key) or value

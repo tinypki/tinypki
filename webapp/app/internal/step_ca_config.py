@@ -78,7 +78,7 @@ class Durations(BaseModel):
         # Step CA doesn't check all of these combinations itself
         known = [(name, value) for name in ("min", "default", "max") if (value := getattr(self, name))]
 
-        for (a_name, a), (b_name, b) in zip(known, known[1:]):
+        for (a_name, a), (b_name, b) in zip(known, known[1:], strict=False):
             if parse_duration(a) > parse_duration(b):
                 raise ValueError(f"the {a_name} duration ({a}) is greater than the {b_name} one ({b})")
 
@@ -173,8 +173,10 @@ def claims_to_step(claims: Optional[Claims]) -> Optional[dict]:
 # --- templates ---
 
 class Template(BaseModel):
-    template: str = Field(default="", examples=[X509_TEMPLATE], description="Go template of the certificate; empty: Step CA's default one")
-    data: str = Field(default="", examples=['{"organization": "Example Ltd"}'], description="JSON object with additional values for the template")
+    template: str = Field(default="", examples=[X509_TEMPLATE],
+                          description="Go template of the certificate; empty: Step CA's default one")
+    data: str = Field(default="", examples=['{"organization": "Example Ltd"}'],
+                      description="JSON object with additional values for the template")
 
     @model_validator(mode="after")
     def check_data(self):
@@ -232,8 +234,8 @@ class SimpleX509Template(BaseModel):
     usages: list[CertificateUsage] = Field(default=["server", "client"], min_length=1,
                                            description="Extended key usage: TLS server and client authentication")
     organization: Optional[FixedName] = Field(
-        default=None, examples=["Example Ltd"], description="Put into every certificate. With any of these fields, only the Common Name is taken "
-                                  "from the CSR's subject")
+        default=None, examples=["Example Ltd"], description="Put into every certificate. With any of these fields, only "
+                                                              "the Common Name is taken from the CSR's subject")
     organizational_unit: Optional[FixedName] = Field(default=None, examples=["IT"])
     country: Optional[Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True,
                                                        pattern=r"^([A-Za-z]{2})?$")]] = Field(default=None, examples=["PL"])
@@ -256,7 +258,8 @@ def simple_template_from_step(data: Optional[dict]) -> Optional[SimpleX509Templa
 
 
 def _subject_source(data: Optional[dict]) -> str:
-    recognized = recognize(template_from_step(data).template) if data else None
+    template = template_from_step(data)
+    recognized = recognize(template.template) if template else None
     return recognized[0] if recognized else STEP_SUBJECT
 
 
@@ -370,7 +373,7 @@ def settings_revision(record: dict) -> str:
 ProvisionerKeyAlgorithm = Literal["EC P-384", "RSA 2048", "RSA 3072", "RSA 4096", "EC P-256", "EC P-521", "Ed25519"]
 DEFAULT_PROVISIONER_KEY_ALGORITHM: ProvisionerKeyAlgorithm = "EC P-384"
 
-_KEY_PARAMETERS = {
+_KEY_PARAMETERS: dict[str, dict] = {
     "EC P-256": {"kty": "EC", "crv": "P-256", "alg": "ES256"},
     "EC P-384": {"kty": "EC", "crv": "P-384", "alg": "ES384"},
     "EC P-521": {"kty": "EC", "crv": "P-521", "alg": "ES512"},
@@ -637,4 +640,4 @@ def policy_to_step(policy: NamePolicy) -> dict:
 
 
 # Allows any name, like no policy at all. Without "x509" Step CA would store a null and couldn't update it any more.
-NO_POLICY = {"x509": {}}
+NO_POLICY: dict[str, dict] = {"x509": {}}

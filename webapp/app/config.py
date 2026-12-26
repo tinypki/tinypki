@@ -17,7 +17,7 @@ Optional: see the definitions below.
 import json
 import os
 import re
-from typing import Optional
+from typing import Literal, Optional, overload
 
 from dotenv import load_dotenv
 from pydantic import TypeAdapter
@@ -32,6 +32,12 @@ class ConfigError(RuntimeError):
     pass
 
 
+@overload
+def get_env_var(key: str, default: str) -> str: ...
+@overload
+def get_env_var(key: str, *, required: Literal[True]) -> str: ...
+@overload
+def get_env_var(key: str) -> Optional[str]: ...
 def get_env_var(key: str, default: Optional[str] = None, *, required: bool = False) -> Optional[str]:
     """Value of KEY, or the contents of the file named by KEY_FILE. An empty value is the same as none."""
     if os.environ.get(key):
@@ -41,7 +47,7 @@ def get_env_var(key: str, default: Optional[str] = None, *, required: bool = Fal
 
     if path:
         try:
-            with open(path, "r") as f:
+            with open(path) as f:
                 return f.read().strip()
         except OSError as e:
             raise ConfigError(f"Unable to read {key}_FILE ({path}): {e}")
@@ -297,4 +303,4 @@ TINYPKI_INDEX_RECONCILE_INTERVAL = float(get_env_var("TINYPKI_INDEX_RECONCILE_IN
 UNSAFE_OVERRIDE_CLIENT_CN = None
 
 if get_env_var("UNSAFE_OVERRIDE_CLIENT_CN"):
-    UNSAFE_OVERRIDE_CLIENT_CN = json.loads(get_env_var("UNSAFE_OVERRIDE_CLIENT_CN"))
+    UNSAFE_OVERRIDE_CLIENT_CN = json.loads(get_env_var("UNSAFE_OVERRIDE_CLIENT_CN", ""))

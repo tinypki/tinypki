@@ -6,35 +6,12 @@ export class ApiError extends Error {
     }
 }
 
-interface ValidationIssue {
-    loc: (string | number)[];
-    msg: string;
-}
-
-/** The API reports errors as {error: {code, message}}, {detail: "..."} or FastAPI's list of validation issues. */
+/** The API reports all errors as {error: {code, message}}; others are e.g. a reverse proxy's. */
 export function parseError(status: number, body: unknown): ApiError {
-    if (body && typeof body === "object") {
-        const {error, detail} = body as {
-            error?: string | { code: string; message: string };
-            detail?: string | ValidationIssue[];
-        };
+    const error = (body as { error?: { code: string; message: string } } | null)?.error;
 
-        if (error && typeof error === "object") {
-            return new ApiError(status, error.code, error.message);
-        }
-
-        if (typeof detail === "string") {
-            return new ApiError(status, null, detail);
-        }
-
-        if (Array.isArray(detail)) {
-            const issues = detail.map(({loc, msg}) => {
-                const field = loc.filter((part) => part !== "body").join(".");
-                const text = msg.replace(/^Value error, /, "");
-                return field ? `${field}: ${text}` : text;
-            });
-            return new ApiError(status, "VALIDATION_ERROR", issues.join("; "));
-        }
+    if (error?.message) {
+        return new ApiError(status, error.code, error.message);
     }
 
     return new ApiError(status, null, `The server responded with HTTP ${status}.`);

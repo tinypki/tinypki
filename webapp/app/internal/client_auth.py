@@ -17,7 +17,6 @@ While the index isn't up to date, revocations may be missing from it, so nobody 
 """
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Callable, Optional
 
 from cryptography import x509
@@ -27,6 +26,7 @@ from sqlmodel import Session
 
 from .admins import allows_client_auth, cert_identities, find_admin, primary_name, sign_in_provisioners
 from .exc import TinyPKIError, TinyPKIErrorReason
+from .util import utc_now
 from ..dbmodels.index import Certificate, Revocation
 from ..dbmodels.tinypki import AdminRole
 from ..dependencies import auth_engine, auth_threads
@@ -58,7 +58,7 @@ def valid_certificate(session: Session, cert: x509.Certificate) -> Certificate:
     if session.get(Revocation, serial):
         raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_REVOKED)
 
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = utc_now()
 
     if not (indexed.time_not_before <= now <= indexed.time_not_after):
         raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_EXPIRED)
@@ -73,7 +73,7 @@ def _check(cert: x509.Certificate) -> ClientIdentity:
     with Session(auth_engine) as session:
         indexed = valid_certificate(session, cert)
         serial = indexed.serial_no
-        cn = next((a.value for a in cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)), None)
+        cn = next((str(a.value) for a in cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)), None)
         identities = cert_identities(cert)
         admin = refusal = None
 

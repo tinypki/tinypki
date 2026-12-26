@@ -2,13 +2,13 @@
 import json
 import time
 
-from fastapi import HTTPException
 from jwcrypto import jwt
 from jwcrypto.common import JWException
 from sqlalchemy import update
 from sqlmodel import Session, select, func
 
 from .atrest_key import create_atrest_jwk
+from .exc import TinyPKIError, TinyPKIErrorReason
 from ..dbmodels.tinypki import TinyJWKProvisioner
 from ..middleware import app_logger
 
@@ -29,9 +29,9 @@ def decrypt_provisioner(token: str) -> dict:
 
     try:
         obj.deserialize(token, key=create_atrest_jwk())
-    except JWException:
+    except (JWException, ValueError):  # ValueError: not a token at all
         app_logger.exception("Failed to decode stored provisioner.")
-        raise HTTPException(401, "Invalid token.")
+        raise TinyPKIError(500, TinyPKIErrorReason.PROVISIONER_UNREADABLE)
 
     return json.loads(obj.claims)["provisioner"]
 

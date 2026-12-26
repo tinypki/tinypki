@@ -44,7 +44,8 @@ def off_the_loop(endpoint: Callable) -> Callable:
     # FastAPI would find the coroutine function behind it, and wait for something that isn't a coroutine
     del run.__wrapped__
     # what FastAPI reads the request's parameters from
-    run.__signature__ = signature.replace(parameters=[p for p in signature.parameters.values() if p.name != "session"])
+    parameters = [p for p in signature.parameters.values() if p.name != "session"]
+    run.__signature__ = signature.replace(parameters=parameters)  # type: ignore[attr-defined]
     return run
 
 

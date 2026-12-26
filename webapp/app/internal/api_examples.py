@@ -3,7 +3,6 @@ Examples for the API's documentation (/public/docs). They tell one story: janusz
 blueprint "employees" and gets the certificate below, which is later revoked. The certificates and the CSR are real, but
 belong to a CA made up for this purpose; none of the private keys exist any more.
 """
-from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -115,42 +114,23 @@ class ErrorResponse(BaseModel):
     error: ErrorInfo
 
 
-class DetailResponse(BaseModel):
-    detail: str = Field(examples=["Blueprint not found"])
-
-
 type ErrorReason = TinyPKIErrorReason | tuple[TinyPKIErrorReason, str]
 
 
-def _add(responses: dict, status: int, model: type[BaseModel], name: str, message: str, value: Any) -> None:
-    response = responses.setdefault(status, {
-        "model": model, "description": message, "content": {"application/json": {"examples": {}}}})
-    examples = response["content"]["application/json"]["examples"]
-
-    if examples and name not in examples:
-        response["description"] = "One of the errors in the examples"
-
-    examples[name] = {"summary": message, "value": value}
-
-
-def errors(*reasons: tuple[int, ErrorReason]) -> dict[int, dict]:
+def errors(*reasons: tuple[int, ErrorReason]) -> dict[int | str, dict[str, Any]]:
     """`responses` of an endpoint: HTTP status and reason, or reason and a more specific message."""
-    responses: dict[int, dict] = {}
+    responses: dict[int | str, dict[str, Any]] = {}
 
     for status, item in reasons:
-        reason, message = (item, item.value) if isinstance(item, Enum) else item
-        _add(responses, status, ErrorResponse, reason.name, message,
-             {"error": {"code": reason.name, "message": message}})
+        reason, message = (item, item.value) if isinstance(item, TinyPKIErrorReason) else item
+        response = responses.setdefault(status, {
+            "model": ErrorResponse, "description": message, "content": {"application/json": {"examples": {}}}})
+        known = response["content"]["application/json"]["examples"]
 
-    return responses
+        if known and reason.name not in known:
+            response["description"] = "One of the errors in the examples"
 
-
-def detail_errors(*messages: tuple[int, str]) -> dict[int, dict]:
-    """The same for endpoints that answer with FastAPI's HTTPException."""
-    responses: dict[int, dict] = {}
-
-    for number, (status, message) in enumerate(messages):
-        _add(responses, status, DetailResponse, f"error{number + 1}", message, {"detail": message})
+        known[reason.name] = {"summary": message, "value": {"error": {"code": reason.name, "message": message}}}
 
     return responses
 
@@ -165,13 +145,17 @@ AUTH_ERRORS = errors(
     (503, TinyPKIErrorReason.INDEX_STALE),
 )
 
-VALIDATION_ERROR = {"detail": [{
-    "type": "value_error",
-    "loc": ["body", "not_after"],
-    "msg": "Value error, invalid duration (expected a number and a unit: m, h, d or y, e.g. 12h or 90d)",
-    "input": "a week",
-    "ctx": {"error": {}},
-}]}
+# what a request that doesn't match its description is answered with, as it's in FastAPI's schema
+VALIDATION_ERROR = {
+    "description": "The request is invalid",
+    "content": {"application/json": {
+        "schema": {"$ref": "#/components/schemas/ErrorResponse"},
+        "example": {"error": {
+            "code": TinyPKIErrorReason.INVALID_REQUEST.name,
+            "message": "not_after: invalid duration (expected a number and a unit: m, h, d or y, e.g. 12h or 90d)",
+        }},
+    }},
+}
 
 
 def examples(**values: tuple[str, dict]) -> dict:

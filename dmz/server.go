@@ -539,10 +539,7 @@ func setSession(h http.Header, res *http.Response) error {
 func (s *server) refuse(w http.ResponseWriter, r *http.Request, reason refusal) {
 	slog.Warn("Request refused", "method", r.Method, "path", truncate(r.URL.Path), "status", reason.status,
 		"reason", truncate(reason.message), "client", clientOf(r))
-	var content any = map[string]any{"error": map[string]string{"code": reason.code, "message": reason.message}}
-	if reason.detail {
-		content = map[string]string{"detail": reason.message}
-	}
+	content := map[string]any{"error": map[string]string{"code": reason.code, "message": reason.message}}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(reason.status)

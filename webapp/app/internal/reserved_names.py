@@ -4,6 +4,7 @@ In managed mode the admin subjects are read from Step CA's admin API (and nothin
 otherwise Step CA's default super admin subject ("step") is assumed.
 """
 import time
+from typing import Optional
 
 import structlog
 
@@ -40,7 +41,7 @@ async def reserved_names() -> frozenset[str]:
 
     try:
         subjects = await _step_admin_subjects()
-    except Exception as e:  # noqa
+    except Exception as e:
         logger.error("Unable to read Step CA's admins; refusing to issue certificates until it works again",
                      exception_class=e.__class__.__name__, error=str(e))
         raise TinyPKIError(503, TinyPKIErrorReason.STEPCA_ERROR,
@@ -57,6 +58,6 @@ def forget_reserved_names() -> None:
     _cached = None
 
 
-async def is_reserved(*names: str) -> bool:
+async def is_reserved(*names: Optional[str]) -> bool:
     reserved = await reserved_names()
     return any(n and n.lower() in reserved for n in names)

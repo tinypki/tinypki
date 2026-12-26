@@ -3,7 +3,10 @@ from contextlib import asynccontextmanager, suppress
 
 from asgi_correlation_id import CorrelationIdMiddleware
 from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
 from .middleware import StructLogMiddleware, app_logger
@@ -23,9 +26,9 @@ from .internal.server_cert import keep_server_certs, own_certificates, try_ensur
 from .internal.audit import audit, audit_hourly, keep_audit_short
 from .internal.step_admin import keep_renewal_off
 from .stepapi.ca_fingerprint import write_ca_bundle
-from .internal.exc import TinyPKIError, TinyPKIErrorReason
+from .internal.exc import TinyPKIError, TinyPKIErrorReason, describe_validation_errors, http_error_response
 from .routers import public_api_proxy, public_api_redeem, api_x509, api_blueprints, api_invitations, api_admins, \
-    api_accounts, api_identity_providers, api_provisioners, api_services, api_session, api_step_ca, gateway, public_docs
+    api_accounts, api_identity_providers, api_provisioners, api_services, api_session, gateway, public_docs, step_ca
 from .version import VERSION
 
 
@@ -35,14 +38,14 @@ setup_logging(json_logs=LOG_JSON_FORMAT, log_level=LOG_LEVEL)
 @asynccontextmanager
 async def app_lifespan(_app: FastAPI):
     if directories := [d for d in (TINYPKI_ADMIN_DIR, TINYPKI_PORTAL_DIR, TINYPKI_GATEWAY_DIR, TINYPKI_ACME_DIR) if d]:
-        for attempt in range(10):
+        for _attempt in range(10):
             try:
                 for directory in directories:
                     await write_ca_bundle(directory)
 
                 app_logger.info("Wrote Step CA certificates for the reverse proxies", directories=directories)
                 break
-            except Exception as e:  # noqa
+            except Exception as e:
                 app_logger.warning("Unable to write Step CA certificates, retrying", error=f"{e.__class__.__name__}: {e}")
                 await asyncio.sleep(3)
 
@@ -83,6 +86,16 @@ app = FastAPI(
 @app.exception_handler(TinyPKIError)
 async def tinypkierror_exception_handler(_request: Request, exc: TinyPKIError):
     return exc.to_response()
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(_request: Request, exc: RequestValidationError):
+    return TinyPKIError(422, TinyPKIErrorReason.INVALID_REQUEST, describe_validation_errors(exc.errors())).to_response()
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(_request: Request, exc: HTTPException):
+    return http_error_response(exc.status_code, exc.detail, exc.headers)
 
 
 @app.middleware("http")
@@ -226,27 +239,36 @@ app.include_router(gateway.router)
 
 # API for authenticated users
 for module in (api_x509, api_blueprints, api_invitations, api_admins, api_accounts, api_identity_providers,
-               api_provisioners, api_services, api_session, api_step_ca):
+               api_provisioners, api_services, api_session, step_ca):
     app.include_router(module.router, responses=AUTH_ERRORS)
 
 
 def openapi() -> dict:
-    """
-    FastAPI's schema, with a realistic example of its validation errors, which it has no parameter for, and a note at the
-    endpoints that operators can use.
-    """
+    """FastAPI's schema, with TinyPKI's format of validation errors and a note at the endpoints that operators can use."""
     if not app.openapi_schema:
         schema = FastAPI.openapi(app)
-        schema["components"]["schemas"]["HTTPValidationError"]["examples"] = [VALIDATION_ERROR]
+
+        for name in ("HTTPValidationError", "ValidationError"):
+            del schema["components"]["schemas"][name]
 
         for route in app.routes:
-            if getattr(getattr(route, "endpoint", None), "operator_access", False):
-                for method in route.methods:
-                    operation = schema["paths"][route.path_format][method.lower()]
+            if not isinstance(route, APIRoute) or not route.include_in_schema:
+                continue
+
+            for method in route.methods:
+                operation = schema["paths"][route.path_format][method.lower()]
+
+                # the others say themselves what it is
+                if "HTTPValidationError" in str(operation["responses"].get("422")):
+                    operation["responses"]["422"] = VALIDATION_ERROR
+
+                if getattr(route.endpoint, "operator_access", False):
                     operation["description"] = "\n\n".join(
                         filter(None, [operation.get("description"), "**Available to operators.**"]))
+
+        app.openapi_schema = schema
 
     return app.openapi_schema
 
 
-app.openapi = openapi
+app.openapi = openapi  # type: ignore[method-assign]

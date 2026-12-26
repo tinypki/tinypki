@@ -37,7 +37,7 @@ from .internal.admins import sign_in_provisioners
 from .internal.duration import shorter_duration
 from .internal.exc import TinyPKIError, TinyPKIErrorReason
 from .internal.features import DISABLED, Feature, check_any_enabled, check_code_required
-from .internal.invitation_logic import create_invitation
+from .internal.invitation_logic import add_invitation, prepare_invitation
 from .internal.key_spec import DEFAULT_KEY_ALGORITHM
 from .internal.messages import email_configured, sms_configured
 from .internal.provisioner_store import save_provisioner, load_provisioner
@@ -65,13 +65,13 @@ class BootstrapOptions:
     # managed mode: a JWK provisioner whose admin is a Step CA super admin
     admin_provisioner: Optional[str] = None
     admin_subject: str = "step"
-    admin_password: Optional[str] = None
+    admin_password: str = ""
     # replace that provisioner's P-256 key, only when bootstrapping for the first time
     rotate_admin_key: bool = False
 
     # manual mode: an existing JWK provisioner TinyPKI should use
     provisioner: Optional[str] = None
-    provisioner_password: Optional[str] = None
+    provisioner_password: str = ""
 
     max_duration: str = "17520h"
     first_admin: str = DEFAULT_FIRST_ADMIN
@@ -209,7 +209,7 @@ async def _rotate_admin_key(sa: StepAdminClient, provisioner: dict, opts: Bootst
     Step CA always creates its first provisioner with a P-256 key. Nobody has used it yet in a new installation, so
     it's replaced at once. The password stays the same, so nothing changes for Step CLI. Returns whether it was replaced.
     """
-    name = opts.admin_provisioner
+    name = provisioner["name"]
 
     if (provisioner["key"].get("kty"), provisioner["key"].get("crv")) != ("EC", "P-256"):
         return False
@@ -221,6 +221,10 @@ async def _rotate_admin_key(sa: StepAdminClient, provisioner: dict, opts: Bootst
 
     key = generate_key()
     record = await sa.get_provisioner(name)
+
+    if not record:
+        raise BootstrapError(f"Step CA has no provisioner '{name}'.")
+
     record["details"] = {"JWK": {
         "publicKey": _b64(json.dumps(key.export_public(as_dict=True))),
         "encryptedPrivateKey": _b64(encrypt_jwk(key, opts.admin_password)),
@@ -232,6 +236,10 @@ async def _rotate_admin_key(sa: StepAdminClient, provisioner: dict, opts: Bootst
 
 async def _ensure_step_admin(sa: StepAdminClient, provisioner: dict, result: BootstrapResult) -> None:
     remote = await sa.get_provisioner(MANAGED_PROVISIONER)
+
+    if not remote:
+        raise BootstrapError(f"Step CA has no provisioner '{MANAGED_PROVISIONER}'.")
+
     prov_id = remote["id"]
 
     for adm in await sa.list_admins():
@@ -332,10 +340,13 @@ async def create_admin_invitation(identity: str, created_by: Optional[str] = Non
                                  "TinyPKI. Allow one with `python -m app.cli allow-sign-in <provisioner>`: "
                                  f"{', '.join(sorted(names))}.")
 
-        invitation, code = await create_invitation(
-            session, blueprint, shorter_duration(blueprint.not_after, MAX_ADMIN_VALIDITY), identity, [f"dns:{identity}"],
-            created_by=created_by, verify_email=verify_email, verify_phone=verify_phone,
-        )
+        invitation, code = await prepare_invitation(
+            session, blueprint, identity, [f"dns:{identity}"],
+            not_after=shorter_duration(blueprint.not_after, MAX_ADMIN_VALIDITY))
+        invitation.created_by = created_by
+        invitation.verify_email = verify_email
+        invitation.verify_phone = verify_phone
+        add_invitation(session, invitation)
 
         return {
             "id": invitation.id,
@@ -356,9 +367,8 @@ async def _create_first_admin_invitation(first_admin: str, result: BootstrapResu
 
 async def bootstrap(opts: BootstrapOptions) -> BootstrapResult:
     result = BootstrapResult()
-    managed = bool(opts.admin_provisioner)
 
-    if managed == bool(opts.provisioner):
+    if bool(opts.admin_provisioner) == bool(opts.provisioner):
         raise BootstrapError("Specify either an admin provisioner (managed mode) or a provisioner (manual mode).")
 
     first_admin = opts.first_admin
@@ -371,7 +381,7 @@ async def bootstrap(opts: BootstrapOptions) -> BootstrapResult:
 
     state = get_setting(SETTING_BOOTSTRAP) or {}
 
-    if managed:
+    if opts.admin_provisioner:
         superadmin_provisioner = await get_provisioner_jwk(opts.admin_provisioner, password=opts.admin_password)
         superadmin = StepAdminClient(await issue_admin_identity(superadmin_provisioner, opts.admin_subject))
 
@@ -391,6 +401,7 @@ async def bootstrap(opts: BootstrapOptions) -> BootstrapResult:
 
         provisioner_name = MANAGED_PROVISIONER
     else:
+        assert opts.provisioner
         provisioner = await get_provisioner_jwk(opts.provisioner, password=opts.provisioner_password)
 
         with Session(engine) as session:
@@ -423,7 +434,7 @@ async def bootstrap(opts: BootstrapOptions) -> BootstrapResult:
     set_setting(SETTING_BOOTSTRAP, {
         "completed_at": state.get("completed_at") or datetime.now(timezone.utc).isoformat(),
         "last_run_at": datetime.now(timezone.utc).isoformat(),
-        "mode": "managed" if managed else "manual",
+        "mode": "managed" if opts.admin_provisioner else "manual",
         "provisioner": provisioner_name,
         "admin_invitation_created": invited,
     })

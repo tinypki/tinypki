@@ -11,42 +11,33 @@ migration or reindex step, and the index can be dropped and rebuilt at any time.
 Nothing is installed into Step CA's database: only SELECT on the three tables is required.
 """
 import asyncio
-import binascii
 import json
 import threading
 import time
-import traceback
+from abc import ABC, abstractmethod
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
-from typing import Callable, Iterable, Optional
+from typing import Optional
 
 import structlog
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509 import KeyUsage, ExtendedKeyUsage
-from sqlalchemy import Engine, Connection, text, delete, update, select
+from sqlalchemy import Connection, Engine, delete, null, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlmodel import Session
+from sqlalchemy.orm import Session
+from sqlmodel import col
 
 from .config import LOG_NAME_INDEXER, TINYPKI_INDEX_INTERVAL, TINYPKI_INDEX_RECONCILE_INTERVAL
 from .dbmodels.index import Certificate, Revocation, IndexErrorEntry
 from .internal.san_utils import unmap_sans
+from .internal.util import utc_now
 
 logger = structlog.stdlib.get_logger(LOG_NAME_INDEXER)
 
-SRC_CERTS = "x509_certs"
-SRC_CERTS_DATA = "x509_certs_data"
-SRC_REVOKED = "revoked_x509_certs"
-# order matters: certificate data is merged into rows created from x509_certs
-SOURCE_TABLES = (SRC_CERTS, SRC_CERTS_DATA, SRC_REVOKED)
-
 BATCH_SIZE = 500
-
-_CERT_COLUMNS = (
-    "subject_name", "subject_alt_names", "key_usage", "ext_key_usage", "issuer_name",
-    "fingerprint_sha256", "time_not_before", "time_not_after", "cert_pem",
-)
 
 
 class RowError(Exception):
@@ -130,7 +121,7 @@ def parse_certificate(serial: str, value: bytes) -> dict:
             "time_not_after": _utc_naive(cert.not_valid_after_utc),
             "cert_pem": cert.public_bytes(Encoding.PEM).decode("ascii"),
         }
-    except Exception as e:  # noqa
+    except Exception as e:
         # e.g. extensions that can't be decoded
         raise RowError(f"Unable to read the certificate: {e.__class__.__name__}: {e}")
 
@@ -182,13 +173,112 @@ def unreadable_revocation(serial: str) -> dict:
     What is indexed instead of a revocation that can't be read. For Step CA the certificate is revoked as soon as there is
     a row with its serial number, whatever is in it, so it must not count as valid here either.
     """
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = utc_now()
 
     return {
         "serial_no": serial, "provisioner_id": "", "reason_code": 0,
         "reason": "unknown: TinyPKI can't read the revocation in Step CA's database",
         "revoked_at": now, "expires_at": now, "token_id": "", "mtls": False, "acme": False,
     }
+
+
+# ---------------------------------------------------------------------------
+# Step CA's tables, and what becomes of their rows in the index
+# ---------------------------------------------------------------------------
+
+class SourceTable(ABC):
+    """One of Step CA's tables. The key of its rows is a certificate's serial number."""
+    name: str
+
+    @abstractmethod
+    def parse(self, serial: str, value: bytes) -> dict:
+        """Columns in the index, "serial_no" among them."""
+
+    @abstractmethod
+    def indexed(self, session: Session) -> set[str]:
+        """Serial numbers of the rows that are in the index."""
+
+    @abstractmethod
+    def write(self, session: Session, items: list[dict]) -> None: ...
+
+    @abstractmethod
+    def remove(self, session: Session, serials: list[str]) -> None: ...
+
+    def write_unreadable(self, session: Session, serials: Iterable[str]) -> None:  # noqa: B027  # most tables index nothing
+        """What to index for rows that can't be read; they are recorded in index_error anyway."""
+
+
+def _upsert(session: Session, model: type[Certificate | Revocation], items: list[dict]) -> None:
+    stmt = pg_insert(model).values(items)
+    session.execute(stmt.on_conflict_do_update(
+        index_elements=["serial_no"],
+        # only what these items have: the rest of a certificate comes from another table
+        set_={c: stmt.excluded[c] for c in items[0] if c != "serial_no"}
+    ))
+
+
+class _Certificates(SourceTable):
+    name = "x509_certs"
+
+    def parse(self, serial: str, value: bytes) -> dict:
+        return parse_certificate(serial, value)
+
+    def indexed(self, session: Session) -> set[str]:
+        return set(session.scalars(select(col(Certificate.serial_no))))
+
+    def write(self, session: Session, items: list[dict]) -> None:
+        _upsert(session, Certificate, items)
+
+    def remove(self, session: Session, serials: list[str]) -> None:
+        session.execute(delete(Certificate).where(col(Certificate.serial_no).in_(serials)))
+
+
+class _CertificateData(SourceTable):
+    """Kept together with the certificate, whose row must be there already."""
+    name = "x509_certs_data"
+
+    def parse(self, serial: str, value: bytes) -> dict:
+        return parse_certificate_data(serial, value)
+
+    def indexed(self, session: Session) -> set[str]:
+        return set(session.scalars(select(col(Certificate.serial_no)).where(col(Certificate.issuance_data).is_not(None))))
+
+    def write(self, session: Session, items: list[dict]) -> None:
+        session.execute(update(Certificate), items)
+
+    def remove(self, session: Session, serials: list[str]) -> None:
+        session.execute(update(Certificate).where(col(Certificate.serial_no).in_(serials)).values(
+            provisioner_id=None, provisioner_name=None, provisioner_type=None,
+            # None would become a JSON null, which looks like data that is there
+            issuance_data=null()))
+
+
+class _Revocations(SourceTable):
+    name = "revoked_x509_certs"
+
+    def parse(self, serial: str, value: bytes) -> dict:
+        return parse_revocation(serial, value)
+
+    def indexed(self, session: Session) -> set[str]:
+        return set(session.scalars(select(col(Revocation.serial_no))))
+
+    def write(self, session: Session, items: list[dict]) -> None:
+        _upsert(session, Revocation, items)
+
+    def remove(self, session: Session, serials: list[str]) -> None:
+        session.execute(delete(Revocation).where(col(Revocation.serial_no).in_(serials)))
+
+    def write_unreadable(self, session: Session, serials: Iterable[str]) -> None:
+        # replaced once the row can be read. If even this fails, so does the whole cycle: the index becomes stale,
+        # and nobody gets in
+        session.execute(pg_insert(Revocation).values([unreadable_revocation(serial) for serial in serials])
+                        .on_conflict_do_nothing(index_elements=["serial_no"]))
+
+
+CERTIFICATES, CERTIFICATE_DATA, REVOCATIONS = _Certificates(), _CertificateData(), _Revocations()
+# order matters: certificate data is merged into rows created from x509_certs
+SOURCES: tuple[SourceTable, ...] = (CERTIFICATES, CERTIFICATE_DATA, REVOCATIONS)
+SOURCE_TABLES = tuple(source.name for source in SOURCES)
 
 
 # ---------------------------------------------------------------------------
@@ -206,13 +296,19 @@ class IndexStatus:
     failed_rows: int = 0
 
 
-def _chunks(items: list, size: int):
+def _chunks(items: list[str], size: int) -> Iterator[list[str]]:
     for i in range(0, len(items), size):
         yield items[i:i + size]
 
 
 def _decode_key(raw) -> str:
     return bytes(raw).decode("utf-8")
+
+
+def _read_rows(src: Connection, source: SourceTable, serials: Iterable[str]) -> dict[str, bytes]:
+    rows = src.execute(text(f"SELECT nkey, nvalue FROM {source.name} WHERE nkey = ANY(:keys)"),
+                       {"keys": [serial.encode("utf-8") for serial in serials]})
+    return {_decode_key(key): bytes(value or b"") for key, value in rows}
 
 
 class StepCAIndexer:
@@ -262,22 +358,14 @@ class StepCAIndexer:
         Index specific certificates right away (e.g. just after TinyPKI issued or revoked them),
         without waiting for the next cycle.
         """
-        keys = [s.encode("utf-8") for s in serials]
+        serials = list(serials)
 
         with self._stepca_engine.connect() as src:
             existing = self._existing_tables(src)
 
-            for table in SOURCE_TABLES:
-                if table not in existing:
-                    continue
-
-                rows = src.execute(
-                    text(f"SELECT nkey, nvalue FROM {table} WHERE nkey = ANY(:keys)"),
-                    {"keys": keys}
-                ).all()
-
-                if rows:
-                    self._index_rows(src, table, rows)
+            for source in SOURCES:
+                if source.name in existing and (rows := _read_rows(src, source, serials)):
+                    self._index_rows(src, source, rows)
 
     async def index_serials_async(self, serials: Iterable[str]) -> None:
         await asyncio.to_thread(self.index_serials, list(serials))
@@ -286,7 +374,7 @@ class StepCAIndexer:
         """Index a certificate TinyPKI has just issued. Failures are only logged: the next cycle catches up."""
         try:
             await self.index_serials_async([serial])
-        except Exception as e:  # noqa
+        except Exception as e:
             logger.exception("Unable to index issued certificate", serial_no=serial, exc_info=e)
 
     async def run_forever(self) -> None:
@@ -307,7 +395,7 @@ class StepCAIndexer:
                                 indexed_counts=self.status.indexed_counts, failed_rows=self.status.failed_rows)
             except asyncio.CancelledError:
                 raise
-            except Exception as e:  # noqa
+            except Exception as e:
                 logger.exception("Indexing cycle failed", exception_class=e.__class__.__name__, exc_info=e)
 
             await asyncio.sleep(self.interval)
@@ -341,7 +429,7 @@ class StepCAIndexer:
         with self._stepca_engine.connect() as src:
             existing = self._existing_tables(src)
 
-            if SRC_CERTS not in existing:
+            if CERTIFICATES.name not in existing:
                 # Step CA creates its tables on the first start
                 self.status.state = "waiting_for_stepca"
                 return 0
@@ -349,16 +437,17 @@ class StepCAIndexer:
             if self.status.state == "waiting_for_stepca":
                 self.status.state = "indexing"
 
-            for table in SOURCE_TABLES:
-                if table in existing:
-                    indexed += self._sync_table(src, table, full=full)
+            for source in SOURCES:
+                if source.name in existing:
+                    indexed += self._sync_table(src, source, full=full)
                 else:
-                    self.status.source_counts[table] = 0
+                    self.status.source_counts[source.name] = 0
 
         self._update_counts()
         return indexed
 
-    def _sync_table(self, src: Connection, table: str, *, full: bool) -> int:
+    def _sync_table(self, src: Connection, source: SourceTable, *, full: bool) -> int:
+        table = source.name
         known = self._known[table]
         count = src.execute(text(f"SELECT count(*) FROM {table}")).scalar_one()
         self.status.source_counts[table] = count
@@ -375,170 +464,131 @@ class StepCAIndexer:
 
         if gone:
             logger.warning("Removing index entries that no longer exist in Step CA", table=table, count=len(gone))
-            self._remove(table, gone)
+            self._remove(source, gone)
 
         if missing:
             self.status.state = "indexing"
 
         for batch in _chunks(missing, BATCH_SIZE):
-            rows = src.execute(
-                text(f"SELECT nkey, nvalue FROM {table} WHERE nkey = ANY(:keys)"),
-                {"keys": [k.encode("utf-8") for k in batch]}
-            ).all()
-            self._index_rows(src, table, rows)
+            self._index_rows(src, source, _read_rows(src, source, batch))
             self._update_counts()
 
         return len(missing)
 
     # --- writing to the index ---
 
-    def _index_rows(self, src: Connection, table: str, rows: list) -> None:
-        parser: Callable[[str, bytes], dict] = {
-            SRC_CERTS: parse_certificate,
-            SRC_CERTS_DATA: parse_certificate_data,
-            SRC_REVOKED: parse_revocation,
-        }[table]
+    def _index_rows(self, src: Connection, source: SourceTable, rows: dict[str, bytes]) -> None:
+        """Rows that can't be indexed are recorded, and must never stop the others (revocations among them)."""
+        parsed, failed = [], {}
 
-        parsed = []
-        failed = {}
-
-        for row in rows:
-            key = _decode_key(row[0])
-
+        for serial, value in rows.items():
             try:
-                parsed.append(parser(key, bytes(row[1]) if row[1] is not None else b""))
+                parsed.append(source.parse(serial, value))
             except RowError as e:
-                failed[key] = str(e)
-            except Exception as e:  # noqa
-                # one row that can't be read must never stop the others (revocations among them) from being indexed
-                failed[key] = f"{e.__class__.__name__}: {e}"
+                failed[serial] = str(e)
+            except Exception as e:
+                failed[serial] = f"{e.__class__.__name__}: {e}"
 
         with Session(self._engine) as session:
-            if table == SRC_CERTS_DATA and parsed:
-                # Step CA writes both rows in one transaction, but we may have read x509_certs just before
-                # it committed; index the parent certificates now so the data has somewhere to go
-                present = set(session.exec(
-                    select(Certificate.serial_no).where(Certificate.serial_no.in_([p["serial_no"] for p in parsed]))
-                ).scalars().all())
-                orphans = [p["serial_no"] for p in parsed if p["serial_no"] not in present]
+            if source is CERTIFICATE_DATA:
+                orphans = self._index_missing_certificates(session, src, [p["serial_no"] for p in parsed])
+                parsed = [p for p in parsed if p["serial_no"] not in orphans]
+                failed |= dict.fromkeys(orphans, f"Certificate data without a matching row in {CERTIFICATES.name}")
 
-                if orphans:
-                    cert_rows = src.execute(
-                        text(f"SELECT nkey, nvalue FROM {SRC_CERTS} WHERE nkey = ANY(:keys)"),
-                        {"keys": [k.encode("utf-8") for k in orphans]}
-                    ).all()
-                    self._index_rows(src, SRC_CERTS, cert_rows)
-                    present |= {_decode_key(r[0]) for r in cert_rows}
+            failed |= self._write(session, source, parsed)
+            written = [p["serial_no"] for p in parsed if p["serial_no"] not in failed]
 
-                    for p in list(parsed):
-                        if p["serial_no"] not in present:
-                            parsed.remove(p)
-                            failed[p["serial_no"]] = "Certificate data without a matching row in x509_certs"
+            if failed:
+                source.write_unreadable(session, failed)
 
-            try:
-                self._write(session, table, parsed)
-                session.commit()
-            except Exception:  # noqa
-                # find out which rows are at fault and record them
-                session.rollback()
-
-                for item in list(parsed):
-                    try:
-                        self._write(session, table, [item])
-                        session.commit()
-                    except Exception as e:  # noqa
-                        session.rollback()
-                        parsed.remove(item)
-                        failed[item["serial_no"]] = f"{e.__class__.__name__}: {e}"
-
-            if table == SRC_REVOKED and failed:
-                # replaced once the row can be read. If even this fails, so does the whole cycle: the index becomes stale,
-                # and nobody gets in
-                session.exec(pg_insert(Revocation).values([unreadable_revocation(key) for key in failed])
-                             .on_conflict_do_nothing(index_elements=["serial_no"]))
-
-            ok_keys = [p["serial_no"] for p in parsed]
-
-            if ok_keys:
-                session.exec(delete(IndexErrorEntry).where(
-                    IndexErrorEntry.source_table == table,
-                    IndexErrorEntry.source_key.in_(ok_keys)
-                ))
-
-            for key, error in failed.items():
-                logger.warning("Unable to index row", table=table, key=key, error=error)
-                now = datetime.now(timezone.utc).replace(tzinfo=None)
-                session.exec(
-                    pg_insert(IndexErrorEntry)
-                    .values(source_table=table, source_key=key, error=error, first_seen_at=now, last_seen_at=now)
-                    .on_conflict_do_update(
-                        index_elements=["source_table", "source_key"],
-                        set_={"error": error, "last_seen_at": now}
-                    )
-                )
-
+            self._record(session, source.name, written, failed)
             session.commit()
 
         self.generation += 1
-        self._known[table].update(ok_keys)
-        self._known[table].update(failed.keys())
-        self._failed[table].difference_update(ok_keys)
-        self._failed[table].update(failed.keys())
+        self._known[source.name].update(rows)
+        self._failed[source.name].difference_update(written)
+        self._failed[source.name].update(failed)
+
+    def _index_missing_certificates(self, session: Session, src: Connection, serials: list[str]) -> set[str]:
+        """
+        Step CA writes a certificate and its data in one transaction, but x509_certs may have been read just before it was
+        committed. Indexes the certificates now, so that the data has somewhere to go. Returns the ones that Step CA doesn't have.
+        """
+        present = set(session.scalars(select(col(Certificate.serial_no)).where(col(Certificate.serial_no).in_(serials))))
+        missing = set(serials) - present
+
+        if not missing:
+            return set()
+
+        rows = _read_rows(src, CERTIFICATES, missing)
+        self._index_rows(src, CERTIFICATES, rows)
+        return missing - set(rows)
 
     @staticmethod
-    def _write(session: Session, table: str, items: list[dict]) -> None:
+    def _write(session: Session, source: SourceTable, items: list[dict]) -> dict[str, str]:
+        """Returns the errors of items that can't be written, by serial number."""
         if not items:
-            return
+            return {}
 
-        if table == SRC_CERTS:
-            stmt = pg_insert(Certificate).values(items)
-            session.exec(stmt.on_conflict_do_update(
-                index_elements=["serial_no"],
-                set_={c: stmt.excluded[c] for c in _CERT_COLUMNS}
-            ))
-        elif table == SRC_CERTS_DATA:
-            session.exec(update(Certificate), params=items)
-        elif table == SRC_REVOKED:
-            stmt = pg_insert(Revocation).values(items)
-            session.exec(stmt.on_conflict_do_update(
-                index_elements=["serial_no"],
-                set_={c: stmt.excluded[c] for c in items[0].keys() if c != "serial_no"}
-            ))
+        try:
+            source.write(session, items)
+            session.commit()
+            return {}
+        except Exception:
+            # one by one, to find out which ones are at fault
+            session.rollback()
 
-    def _remove(self, table: str, keys: set[str]) -> None:
+        failed = {}
+
+        for item in items:
+            try:
+                source.write(session, [item])
+                session.commit()
+            except Exception as e:
+                session.rollback()
+                failed[item["serial_no"]] = f"{e.__class__.__name__}: {e}"
+
+        return failed
+
+    @staticmethod
+    def _record(session: Session, table: str, written: Sequence[str], failed: dict[str, str]) -> None:
+        """Keeps index_error up to date."""
+        if written:
+            session.execute(delete(IndexErrorEntry).where(
+                col(IndexErrorEntry.source_table) == table, col(IndexErrorEntry.source_key).in_(written)))
+
+        for key, error in failed.items():
+            logger.warning("Unable to index row", table=table, key=key, error=error)
+            now = utc_now()
+            session.execute(
+                pg_insert(IndexErrorEntry)
+                .values(source_table=table, source_key=key, error=error, first_seen_at=now, last_seen_at=now)
+                .on_conflict_do_update(
+                    index_elements=["source_table", "source_key"],
+                    set_={"error": error, "last_seen_at": now}
+                )
+            )
+
+    def _remove(self, source: SourceTable, serials: set[str]) -> None:
         with Session(self._engine) as session:
-            for batch in _chunks(sorted(keys), BATCH_SIZE):
-                if table == SRC_CERTS:
-                    session.exec(delete(Certificate).where(Certificate.serial_no.in_(batch)))
-                elif table == SRC_CERTS_DATA:
-                    session.exec(update(Certificate).where(Certificate.serial_no.in_(batch)).values(
-                        provisioner_id=None, provisioner_name=None, provisioner_type=None, issuance_data=None))
-                elif table == SRC_REVOKED:
-                    session.exec(delete(Revocation).where(Revocation.serial_no.in_(batch)))
-
-                session.exec(delete(IndexErrorEntry).where(
-                    IndexErrorEntry.source_table == table,
-                    IndexErrorEntry.source_key.in_(batch)
-                ))
+            for batch in _chunks(sorted(serials), BATCH_SIZE):
+                source.remove(session, batch)
+                session.execute(delete(IndexErrorEntry).where(
+                    col(IndexErrorEntry.source_table) == source.name, col(IndexErrorEntry.source_key).in_(batch)))
 
             session.commit()
 
         self.generation += 1
-        self._known[table] -= keys
-        self._failed[table] -= keys
+        self._known[source.name] -= serials
+        self._failed[source.name] -= serials
 
     # --- bookkeeping ---
 
     def _load_known(self, *, retry_failed: bool) -> None:
         with Session(self._engine) as session:
-            certs = set(session.exec(select(Certificate.serial_no)).scalars().all())
-            certs_data = set(session.exec(
-                select(Certificate.serial_no).where(Certificate.issuance_data.is_not(None))
-            ).scalars().all())
-            revoked = set(session.exec(select(Revocation.serial_no)).scalars().all())
-            failed_rows = session.exec(select(IndexErrorEntry.source_table, IndexErrorEntry.source_key)).all()
+            self._known = {source.name: source.indexed(session) for source in SOURCES}
+            failed_rows = session.execute(select(col(IndexErrorEntry.source_table), col(IndexErrorEntry.source_key))).all()
 
-        self._known = {SRC_CERTS: certs, SRC_CERTS_DATA: certs_data, SRC_REVOKED: revoked}
         self._failed = {t: set() for t in SOURCE_TABLES}
 
         for table, key in failed_rows:

@@ -2,10 +2,10 @@
 import asyncio
 
 import httpx
-from sqlmodel import Session, select
+from sqlmodel import Session, select, col
 
 from .admins import is_panel_certificate
-from .enrollment import utc_now
+from .util import utc_now
 from .exc import NoDefaultProvisioner, RevokeReqStalledError, TinyPKIError, TinyPKIErrorReason
 from .self_service import account_certificates
 from .x509_revoke import common_revoke
@@ -28,7 +28,8 @@ def _valid_certificates(session: Session, account_ids: list[int]) -> list[Certif
 
 def split_by_panel_access(session: Session, account_ids: list[int]) -> tuple[list[str], list[str]]:
     """Serial numbers of the accounts' valid certificates: ordinary ones, and ones with the name of a panel user."""
-    ordinary, panel = [], []
+    ordinary: list[str] = []
+    panel: list[str] = []
 
     for cert in _valid_certificates(session, account_ids):
         (panel if is_panel_certificate(session, cert) else ordinary).append(cert.serial_no)
@@ -45,7 +46,7 @@ async def revoke_account_certificates(session: Session, account_ids: list[int], 
     for _ in range(20):
         # a certificate that Step CA is issuing at this moment has to be revoked too
         if not session.exec(select(TinyInvitation.id).where(
-                TinyInvitation.account_id.in_(account_ids), TinyInvitation.status == InvitationStatus.LOCKED,
+                col(TinyInvitation.account_id).in_(account_ids), TinyInvitation.status == InvitationStatus.LOCKED,
                 TinyInvitation.expires_at > utc_now())).first():
             break
         session.rollback()

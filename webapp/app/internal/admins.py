@@ -5,7 +5,7 @@ from typing import Iterable, Optional
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from sqlalchemy import true
-from sqlmodel import Session, select
+from sqlmodel import Session, select, col
 
 from .exc import TinyPKIError, TinyPKIErrorReason
 from ..dbmodels.index import Certificate, Revocation
@@ -72,7 +72,7 @@ def find_admin(session: Session, identities: Iterable[str]) -> Optional[TinyAdmi
     if not identities:
         return None
 
-    found = {a.identity: a for a in session.exec(select(TinyAdmin).where(TinyAdmin.identity.in_(identities))).all()}
+    found = {a.identity: a for a in session.exec(select(TinyAdmin).where(col(TinyAdmin.identity).in_(identities))).all()}
     return next((found[i] for i in identities if i in found), None)
 
 
@@ -82,7 +82,7 @@ def is_panel_certificate(session: Session, cert: Certificate) -> bool:
 
 
 def list_admins(session: Session) -> list[TinyAdmin]:
-    return list(session.exec(select(TinyAdmin).order_by(TinyAdmin.created_at)).all())
+    return list(session.exec(select(TinyAdmin).order_by(col(TinyAdmin.created_at))).all())
 
 
 def add_admin(session: Session, identity: str, role: AdminRole, created_by: Optional[str]) -> TinyAdmin:
@@ -160,8 +160,8 @@ def forget_unused_admin(session: Session, identity: str, now: datetime) -> bool:
         return False
 
     pending = session.exec(select(TinyInvitation).where(
-        TinyInvitation.grants_role.is_not(None),
-        TinyInvitation.status.in_([InvitationStatus.CREATED, InvitationStatus.OPENED]),
+        col(TinyInvitation.grants_role).is_not(None),
+        col(TinyInvitation.status).in_([InvitationStatus.CREATED, InvitationStatus.OPENED]),
         TinyInvitation.expires_at > now,
     )).all()
 
@@ -196,18 +196,18 @@ def certificates_by_identity(session: Session, identities: Iterable[str], now: d
     Names are compared here and not by the database, whose lower() depends on its locale (with "C", it leaves
     letters other than A-Z as they are).
     """
-    found = {normalize_identity(i): [] for i in identities}
+    found: dict[str, list[Certificate]] = {normalize_identity(i): [] for i in identities}
     names_of = cert_names if include_common_names else cert_identities
     searched = [_searchable(i) for i in found]
     provisioners = sign_in_provisioners(session) if provisioners is None else list(provisioners)
 
     rows = session.exec(
         select(Certificate.serial_no, Certificate.subject_name, Certificate.subject_alt_names)
-        .outerjoin(Revocation, Revocation.serial_no == Certificate.serial_no)
+        .outerjoin(Revocation, col(Revocation.serial_no) == Certificate.serial_no)
         .where(
-            true() if include_revoked else Revocation.serial_no.is_(None),
+            true() if include_revoked else col(Revocation.serial_no).is_(None),
             Certificate.time_not_after > now,
-            true() if any_provisioner else Certificate.provisioner_name.in_(provisioners),
+            true() if any_provisioner else col(Certificate.provisioner_name).in_(provisioners),
         )
     ).all()
 
@@ -220,8 +220,8 @@ def certificates_by_identity(session: Session, identities: Iterable[str], now: d
         if any(i in names for i in searched):
             candidates.append(serial_no)
 
-    for cert in session.exec(select(Certificate).where(Certificate.serial_no.in_(candidates))
-                             .order_by(Certificate.time_not_before.desc())).all():
+    for cert in session.exec(select(Certificate).where(col(Certificate.serial_no).in_(candidates))
+                             .order_by(col(Certificate.time_not_before).desc())).all():
         for name in set(names_of(x509.load_pem_x509_certificate(cert.cert_pem.encode("ascii")))):
             if name in found:
                 found[name].append(cert)

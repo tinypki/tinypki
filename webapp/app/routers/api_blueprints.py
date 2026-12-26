@@ -15,7 +15,7 @@ from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.features import Feature, check_any_enabled, check_kind_enabled
 from ..internal.gateway import check_not_in_groups
 from ..internal.identity import ATTRIBUTES
-from ..internal.key_spec import DEFAULT_KEY_ALGORITHM, SUPPORTED_KEY_SPECS_STR
+from ..internal.key_spec import DEFAULT_KEY_ALGORITHM, SUPPORTED_KEY_ALGORITHMS
 from ..internal.self_service import SelfService
 from ..internal.validators import Duration, GoDuration, NonEmptyStr
 
@@ -69,7 +69,7 @@ class BlueprintUpdateRequest(BaseModel):
     @field_validator("key_algorithm")
     @classmethod
     def check_key_algorithm(cls, value: str) -> str:
-        if value not in SUPPORTED_KEY_SPECS_STR:
+        if value not in SUPPORTED_KEY_ALGORITHMS:
             raise ValueError("unsupported key algorithm")
 
         return value
@@ -95,7 +95,7 @@ class BlueprintCreateRequest(BlueprintUpdateRequest):
     name: NonEmptyStr = Field(examples=["employees"])
 
 
-_EXAMPLES = {
+_EXAMPLES: dict[str, tuple[str, dict]] = {
     "regular": ("Certificates for employees", {
         "provisioner_name": "tinypki", "not_before": "-1m", "not_after": "1y", "invitation_validity": "7d",
         "key_algorithm": DEFAULT_KEY_ALGORITHM, "keygen_flow": "CLIENT_SIDE", "subject_mode": "SIMPLE_EMAIL",
@@ -124,7 +124,7 @@ BlueprintName = Annotated[str, Path(examples=["employees"])]
 
 
 class ListKeyAlgorithmsResponse(BaseModel):
-    key_algorithms: list[str] = Field(examples=[list(dict.fromkeys(SUPPORTED_KEY_SPECS_STR))],
+    key_algorithms: list[str] = Field(examples=[SUPPORTED_KEY_ALGORITHMS],
                                       description="The first one is the default")
 
 
@@ -163,7 +163,7 @@ def _check_provisioner(session: Session, body: BlueprintUpdateRequest, current: 
 
 @router.get("/api/key-algorithms", summary="List supported key algorithms")
 def route_api_list_key_algorithms() -> ListKeyAlgorithmsResponse:
-    return ListKeyAlgorithmsResponse(key_algorithms=list(dict.fromkeys(SUPPORTED_KEY_SPECS_STR)))
+    return ListKeyAlgorithmsResponse(key_algorithms=SUPPORTED_KEY_ALGORITHMS)
 
 
 @router.get("/api/blueprints", summary="List blueprints")
@@ -178,11 +178,7 @@ def route_api_list_blueprints(
     if is_operator(request):
         query = query.where(TinyBlueprint.available_to_operators)
 
-    blueprints = list(session.exec(query).all())
-
-    return ListBlueprintsResponse(
-        blueprints=blueprints
-    )
+    return ListBlueprintsResponse(blueprints=[BlueprintOut.model_validate(b) for b in session.exec(query).all()])
 
 
 @router.post("/api/blueprints", status_code=201, summary="Create a blueprint",
@@ -200,7 +196,7 @@ def route_api_create_blueprint(
     session.add(blueprint)
     session.commit()
     session.refresh(blueprint)
-    return blueprint
+    return BlueprintOut.model_validate(blueprint)
 
 
 @router.put("/api/blueprints/{name:path}", summary="Update a blueprint",
@@ -223,7 +219,7 @@ def route_api_update_blueprint(
     session.add(blueprint)
     session.commit()
     session.refresh(blueprint)
-    return blueprint
+    return BlueprintOut.model_validate(blueprint)
 
 
 @router.delete("/api/blueprints/{name:path}", status_code=204, summary="Delete a blueprint",

@@ -18,7 +18,7 @@ async def outbound_tls_context() -> ssl.SSLContext:
 
     try:
         context.load_verify_locations(cadata=await get_step_ca_root_pem())
-    except Exception as e:  # noqa: a public service can still be reached
+    except Exception as e:  # a public service can still be reached
         logger.warning("Unable to read Step CA's root certificate", error=f"{e.__class__.__name__}: {e}")
 
     return context

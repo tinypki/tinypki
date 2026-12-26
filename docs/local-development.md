@@ -69,11 +69,7 @@ server's proxy takes care of that.
 what it lets through: **a new public endpoint, parameter or field of the API has to be added there too**; the end-to-end tests
 compare the list with the API's description. Its image is built by `frontend/Dockerfile`, because it contains the portal. `acme.go` is
 another service with the same program (`dmz acme`), between the panel's reverse proxy and Step CA's ACME server; it knows the
-resources of the Step CA version that TinyPKI uses. Without Go on your machine:
-
-```
-docker run --rm -v "$PWD/dmz:/src" -w /src golang:1.27.5-alpine3.25 sh -c "gofmt -l . && go vet ./... && go test ./..."
-```
+resources of the Step CA version that TinyPKI uses. `python3 tests/checks.py dmz` runs its tests without Go on your machine.
 
 ## Dependencies
 
@@ -82,9 +78,10 @@ Nothing is updated by itself, security fixes included:
 
 * **Python:** the direct dependencies are in `webapp/pyproject.toml`, and everything with hashes in `webapp/requirements.txt`. After
   changing the first one, write the second one with the command at its top. The image can't be built if they don't match.
+  The tools of the [checks](#checks) are in `[dependency-groups]` and `webapp/requirements-dev.txt` in the same way.
 * **npm:** `package-lock.json` in `frontend/` and `webapp/swagger-ui/`.
 * **Go:** `dmz/` has no dependencies; `images/tinypki-ca/Dockerfile` names a commit of Step CA's repository, whose `go.sum` pins the rest.
-* **Images:** the digests in the Dockerfiles and compose files, next to the tags. Change both; the digest of a tag is shown by
+* **Images:** the digests in the Dockerfiles, compose files and `tests/checks.py`, next to the tags. Change both; the digest of a tag is shown by
   `docker buildx imagetools inspect <image>:<tag>`. It must be the one of the whole list of platforms, which is the first in the output.
 * **Actions:** the commits in `.github/workflows/ci.yml`, with the versions in comments.
 
@@ -94,6 +91,23 @@ removes old versions. `apk` checks their signatures, and the image's SBOM lists 
 For every image that it publishes, CI stores an SBOM and the provenance, signs an attestation
 ([how to verify it](setup-guide.md#verifying-the-images)), and lists known vulnerabilities in the summary of the run.
 
+## Checks
+
+What can be checked without starting TinyPKI, in less than a minute. It only needs Docker:
+
+```
+python3 tests/checks.py                    # everything
+python3 tests/checks.py pytest -k redeem   # or ruff, mypy, dmz, shellcheck; the rest is passed on to it
+```
+
+* `ruff` and `mypy`: the linter and the type checker, configured in `webapp/pyproject.toml`.
+* `pytest`: the webapp's unit tests (`webapp/tests`), and `tests/static`, which compares `compose.yml` with `compose.attach.yml`. **What
+  both files have must be the same in them**; the differences that are meant to be are listed in the test.
+* `dmz`: formatting, `go vet` and the tests of the DMZ.
+* `shellcheck`: the shell scripts, including the ones inside of the compose files.
+
+The frontend's tests and type check run when its image is built.
+
 ## End-to-end tests
 
 `tests/e2e/e2e.py` starts the bundle (three times) and the attach mode in their own compose projects (ports 19000-19457) and
@@ -101,7 +115,8 @@ goes through installation, the separation of the panel, the extranet and the DMZ
 the reverse proxy, Step CA's configuration, administrators, revocation, the CRL, doctor, backup and restore, the
 rate limit, attaching to a separate Step CA, and operators, identity providers and one-time codes, for which
 `tests/e2e/mock_services.py` plays an OpenID Connect and an OAuth 2.0 provider, an SMTP server and Twilio, and services behind the reverse proxy
-(`tests/e2e/echo_service.py`). It needs Docker with Compose and `openssl`, and cleans up after itself:
+(`tests/e2e/echo_service.py`). Every scenario has a file, with a class whose methods are its steps, in the order in which they run
+(`tests/e2e/common.py` explains it). It needs Docker with Compose and `openssl`, and cleans up after itself:
 
 ```
 python3 tests/e2e/e2e.py              # builds the images from this repository
@@ -109,5 +124,5 @@ python3 tests/e2e/e2e.py --only attach # or bundle, access, wildcard; two can ru
 python3 tests/e2e/e2e.py --keep       # keep the containers on failure
 ```
 
-CI (`.github/workflows/ci.yml`) runs them on pull requests, pushes to `master` and version tags. Pushes to `master`
+CI (`.github/workflows/ci.yml`) runs the checks and these tests on pull requests, pushes to `master` and version tags. Pushes to `master`
 then publish the images as `edge` and `sha-<commit>`; tags `vX.Y.Z` publish `X.Y.Z`, `X.Y`, `X` and `latest` (linux/amd64 and linux/arm64).

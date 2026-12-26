@@ -48,12 +48,6 @@ describe("API errors", () => {
             .toMatchObject({status: 400, code: "LAST_ADMIN", message: "No."});
     });
 
-    it("reads plain and validation details", () => {
-        expect(parseError(404, {detail: "Blueprint not found"}).message).toBe("Blueprint not found");
-        expect(parseError(422, {detail: [{loc: ["body", "not_before"], msg: "Value error, invalid"}]}).message)
-            .toBe("not_before: invalid");
-    });
-
     it("copes with anything else", () => {
         expect(parseError(502, null).message).toContain("502");
         expect(parseError(500, {error: "Internal Server Error"}).message).toContain("500");

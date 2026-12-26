@@ -1,18 +1,18 @@
+from dataclasses import dataclass
 from typing import Optional
 
 import httpx
 from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
-from cryptography.hazmat._oid import NameOID
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives._serialization import Encoding
+from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509 import load_pem_x509_csr
+from cryptography.x509.oid import NameOID
 
 from .ca_fingerprint import get_step_ca_verify
 from .token import provisioner_token
 from ..config import STEPCA_URL
 from ..internal.exc import InvalidCSR
-from ..internal.key_spec import KeySpec
+from ..internal.key_spec import KeySpec, PrivateKey
 from ..internal.san_utils import canonical_san, map_san, unmap_sans
 
 
@@ -20,13 +20,26 @@ class StepSignError(RuntimeError):
     pass
 
 
+@dataclass(frozen=True)
+class SignedCertificate:
+    cert: x509.Certificate
+    # what Step CA sends: the certificate and its intermediate one
+    chain: list[x509.Certificate]
+
+    @property
+    def serial_no(self) -> str:
+        return str(self.cert.serial_number)
+
+
 class CSR:
     def __init__(self, cn: Optional[str], sans: list):
         self.cn = cn
         self.sans = sans
 
-        self.csr_pem_bytes = None
-        self.private_key = None
+        # PEM
+        self.csr_pem: str = ""
+        # only of a CSR made here
+        self.private_key: Optional[PrivateKey] = None
 
     @staticmethod
     def from_pem(data: str, *, required_cn: Optional[str], required_sans: list[str], required_key_algorithm: str):
@@ -68,12 +81,10 @@ class CSR:
         # create CSR
         out = CSR(cn=cn, sans=sans)
         # re-serialize to reduce the likehood for any quirks
-        out.csr_pem_bytes = obj.public_bytes(Encoding.PEM)
-        # not available/not needed for user-imported CSRs
-        out.key = None
+        out.csr_pem = obj.public_bytes(Encoding.PEM).decode("ascii")
         return out
 
-    def generate(self, key_spec: KeySpec):
+    def generate(self, key_spec: KeySpec) -> PrivateKey:
         private_key = key_spec.generate_private_key()
 
         builder = x509.CertificateSigningRequestBuilder()
@@ -94,20 +105,13 @@ class CSR:
             critical=False,
         )
 
-        pyca_csr = builder.sign(private_key, key_spec.create_hash_instance())
+        pyca_csr = builder.sign(private_key, key_spec.create_hash_instance(), rsa_padding=key_spec.rsa_padding())
 
         key_spec.verify_csr(pyca_csr)
 
-        self.csr_pem_bytes = pyca_csr.public_bytes(serialization.Encoding.PEM)
+        self.csr_pem = pyca_csr.public_bytes(Encoding.PEM).decode("ascii")
         self.private_key = private_key
-
-    # Returns an encrypted PEM of the private key
-    def key_pem(self, passphrase):
-        return self.key.private_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.TraditionalOpenSSL,
-            encryption_algorithm=serialization.BestAvailableEncryption(bytes(passphrase, 'UTF-8')),
-        )
+        return private_key
 
 
 async def sign_cert(
@@ -119,7 +123,7 @@ async def sign_cert(
         not_before: str,
         not_after: str,
         template_data: dict
-) -> dict:
+) -> SignedCertificate:
     """Sign a certificate for an end user; refuses reserved names (see app/internal/reserved_names.py)."""
     from ..internal.reserved_names import is_reserved
 
@@ -153,7 +157,7 @@ async def sign_csr(
         not_before: str,
         not_after: str,
         template_data: dict
-) -> dict:
+) -> SignedCertificate:
     """
     Sign a CSR through a JWK provisioner, without any checks of the requested names.
     `sans` are plain values (example.com, 127.0.0.1, ...), Step CA infers their types.
@@ -178,9 +182,6 @@ async def sign_csr(
 
         obj = res.json()
 
-    chain = [x509.load_pem_x509_certificate(str.encode(pem)) for pem in obj['certChain']]
-    cert = x509.load_pem_x509_certificate(str.encode(obj['crt']))
-    return {
-        "chain": chain,
-        "cert": cert
-    }
+    chain = [x509.load_pem_x509_certificate(pem.encode()) for pem in obj['certChain']]
+    cert = x509.load_pem_x509_certificate(obj['crt'].encode())
+    return SignedCertificate(cert=cert, chain=chain)

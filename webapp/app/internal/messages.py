@@ -32,6 +32,10 @@ def _site() -> str:
 
 
 def smtp_connect(context: ssl.SSLContext) -> smtplib.SMTP:
+    """Only if SMTP_HOST is set."""
+    assert SMTP_HOST
+    server: smtplib.SMTP
+
     if SMTP_SECURITY == "tls":
         server = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=TIMEOUT_SECONDS, context=context)
     else:
@@ -74,6 +78,8 @@ def _send_email(context: ssl.SSLContext, address: str, code: str, minutes: int) 
 
 
 async def _send_sms(number: str, code: str, minutes: int) -> None:
+    # config.py wants all of them or none
+    assert TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN and TWILIO_FROM
     sender = {"MessagingServiceSid": TWILIO_FROM} if TWILIO_FROM.startswith("MG") else {"From": TWILIO_FROM}
 
     async with httpx.AsyncClient(verify=await outbound_tls_context(), timeout=TIMEOUT_SECONDS) as client:

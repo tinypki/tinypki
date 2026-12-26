@@ -198,7 +198,7 @@ def _step_provisioner(der: bytes) -> list[str]:
 
     if rest:
         pairs = [content.decode("utf-8", errors="replace") for _, content in _read_der(rest[0][1])]
-        lines += [f"{key}: {value}" for key, value in zip(pairs[::2], pairs[1::2])]
+        lines += [f"{key}: {value}" for key, value in zip(pairs[::2], pairs[1::2], strict=False)]
 
     return lines
 
@@ -286,7 +286,7 @@ def _timestamps(timestamps: Iterable) -> list[str]:
     return lines
 
 
-def _extension_lines(value: x509.ExtensionType) -> Optional[list[str]]:
+def _extension_lines(value: x509.ExtensionType) -> Optional[list[str]]:  # noqa: C901  # a list of cases
     """None if there's no better way to show it than its bytes."""
     match value:
         case x509.BasicConstraints():
@@ -409,12 +409,12 @@ def _signature_parameters(cert: x509.Certificate) -> list[str]:
     except (ValueError, UnsupportedAlgorithm):
         return []
 
-    if not isinstance(parameters, padding.PSS):
+    if not isinstance(parameters, padding.PSS) or not hash_algorithm:
         return []
 
     return [f"Hash Algorithm: {hash_algorithm.name}",
-            f"Mask Algorithm: mgf1 with {parameters.mgf._algorithm.name}",  # noqa: it has no public attribute
-            f"Salt Length: {parameters._salt_length}"]  # noqa
+            f"Mask Algorithm: mgf1 with {parameters.mgf._algorithm.name}",  # it has no public attribute
+            f"Salt Length: {parameters._salt_length}"]
 
 
 def describe_certificate(cert: x509.Certificate) -> CertificateDetails:
@@ -424,7 +424,7 @@ def describe_certificate(cert: x509.Certificate) -> CertificateDetails:
         version=cert.version.value + 1,
         serial_hex=_int_hex(cert.serial_number),
         signature_algorithm=SignatureAlgorithm(
-            name=oid.dotted_string if oid._name == "Unknown OID" else oid._name, oid=oid.dotted_string,  # noqa
+            name=oid.dotted_string if oid._name == "Unknown OID" else oid._name, oid=oid.dotted_string,
             parameters=_signature_parameters(cert)),
         public_key=_describe_public_key(cert),
         extensions=_describe_extensions(cert),

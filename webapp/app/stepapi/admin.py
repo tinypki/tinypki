@@ -60,7 +60,7 @@ async def issue_admin_identity(provisioner: dict, subject: str, validity: str = 
         .sign(key, hashes.SHA384())
     )
 
-    res = await sign_csr(
+    signed = await sign_csr(
         provisioner=provisioner,
         csr_pem=csr.public_bytes(serialization.Encoding.PEM).decode("ascii"),
         subject=subject,
@@ -69,7 +69,7 @@ async def issue_admin_identity(provisioner: dict, subject: str, validity: str = 
         not_after=validity,
         template_data={},
     )
-    return AdminIdentity(subject=subject, chain=res["chain"], private_key=key)
+    return AdminIdentity(subject=subject, chain=signed.chain, private_key=key)
 
 
 class StepAdminClient:
@@ -117,7 +117,8 @@ class StepAdminClient:
         return res.json() if res.content else None
 
     async def _paginate(self, path: str, field: str) -> list[dict]:
-        out, cursor = [], ""
+        out: list[dict] = []
+        cursor = ""
 
         while True:
             page = await self._request("GET", path, params={"cursor": cursor, "limit": 100})

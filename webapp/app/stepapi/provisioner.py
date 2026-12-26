@@ -2,7 +2,6 @@ import json
 
 import httpx
 import jwcrypto.jwa
-from fastapi import HTTPException
 from jwcrypto import jwe
 from jwcrypto.common import JWException
 from jwcrypto.jwk import JWK
@@ -11,7 +10,7 @@ from .ca_fingerprint import get_step_ca_verify
 from .token import signing_algorithm
 from ..config import STEPCA_URL, PUBLIC_PROXY_CACHE_INTERVAL
 from ..internal.duration import parse_duration
-from ..internal.exc import ProvisionerNotFound
+from ..internal.exc import ProvisionerNotFound, WrongProvisionerPassword
 from ..internal.util import cached_for
 from ..middleware import app_logger
 
@@ -26,14 +25,15 @@ def decrypt_jwk(token: str, password: str) -> dict:
         jwetoken.deserialize(token, key=JWK.from_password(password))
     except JWException:
         app_logger.warning("Failed to decrypt a provisioner key: wrong password?")
-        raise HTTPException(401, "Invalid token.")
+        raise WrongProvisionerPassword("Unable to decrypt the provisioner's key: wrong password?")
 
     return json.loads(jwetoken.payload)
 
 
 async def list_public_provisioners() -> list[dict]:
     """All provisioners as Step CA publishes them, without their ids and secrets; needs no authentication."""
-    provisioners, cursor = [], None
+    provisioners: list[dict] = []
+    cursor = None
 
     async with httpx.AsyncClient(verify=await get_step_ca_verify()) as client:
         while True:
@@ -61,25 +61,17 @@ def encrypt_jwk(key: JWK, password: str) -> str:
     """The provisioner's private key encrypted with a password, in the format Step CLI expects."""
     token = jwe.JWE(
         key.export_private().encode("utf-8"),
-        recipient=JWK.from_password(password),
-        protected={"alg": "PBES2-HS256+A128KW", "enc": "A256GCM", "cty": "jwk+json", "p2c": 600000},
+        protected=json.dumps({"alg": "PBES2-HS256+A128KW", "enc": "A256GCM", "cty": "jwk+json", "p2c": 600000}),
     )
+    token.add_recipient(JWK.from_password(password))
     return token.serialize(compact=True)
 
 
-async def get_provisioner_jwk(provisioner_name: str, *, password: str | None = None,
-                              pwd_file: str | None = None) -> dict:
+async def get_provisioner_jwk(provisioner_name: str, *, password: str) -> dict:
     provisioner = await get_provisioner_record(provisioner_name)
 
     if not provisioner:
         raise ProvisionerNotFound("Provisioner not found.")
-
-    if password and pwd_file:
-        raise ValueError("Both password and pwd_file provided.")
-
-    if pwd_file:
-        with open(pwd_file, "r") as f:
-            password = f.read().strip()
 
     # every use of the key is signing with it
     signing_algorithm(provisioner_name, provisioner["key"])

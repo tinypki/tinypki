@@ -1,4 +1,7 @@
+from collections.abc import Mapping, Sequence
 from enum import Enum
+from http import HTTPStatus
+from typing import Any
 
 from starlette.responses import JSONResponse
 
@@ -7,6 +10,9 @@ class TinyPKIErrorReason(Enum):
     OBJECT_NOT_FOUND = "Object not found."
     REDEEM_CODE_EXPIRED = "Incorrect or expired redeem code."
     NO_SUCH_JWK_PROVISIONER = "Failed to find the designated JWK provisioner to perform the task."
+    INVALID_TOKEN = "Invalid token."
+    TOKEN_EXPIRED = "Too much time has passed. Start over."
+    PROVISIONER_UNREADABLE = "The provisioner's key in TinyPKI's database can't be decrypted. Has TINYPKI_SECRET changed since it was stored?"
     CERT_ISSUANCE_ERROR = "Failed to issue certificate due to a runtime error. Please contact administrator."
     NO_DEFAULT_PROVISIONER = "This feature requires a default JWK provisioner to be registered."
     REVOKE_NO_CERT_FOUND = "The certificate to be revoked was not found."
@@ -94,6 +100,10 @@ class ProvisionerNotFound(RuntimeError):
     pass
 
 
+class WrongProvisionerPassword(RuntimeError):
+    pass
+
+
 class RedeemRequestError(RuntimeError):
     """A request to redeem an invitation that can't be used with it; the invitation itself stays redeemable."""
 
@@ -113,9 +123,27 @@ class TinyPKIError(RuntimeError):
         self.reason = reason
 
     def to_response(self) -> JSONResponse:
-        return JSONResponse({
-            "error": {
-                "code": self.reason.name,
-                "message": self.message
-            }
-        }, status_code=self.status_code, headers=self.headers)
+        return error_response(self.status_code, self.reason.name, self.message, self.headers)
+
+
+def error_response(status_code: int, code: str, message: str, headers: Mapping[str, str] | None = None) -> JSONResponse:
+    """All errors of the API look like this."""
+    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status_code, headers=headers)
+
+
+def http_error_response(status_code: int, message: str, headers: Mapping[str, str] | None = None) -> JSONResponse:
+    """Of errors that the framework finds, e.g. no such address or another method than the address has."""
+    return error_response(status_code, HTTPStatus(status_code).name, message, headers)
+
+
+def describe_validation_errors(issues: Sequence[Any]) -> str:
+    """FastAPI's list of what is wrong with a request, for people: "not_after: invalid duration; ..."."""
+    lines = []
+
+    for issue in issues:
+        # without where the value is: body, query, path, ...
+        field = ".".join(str(part) for part in issue["loc"][1:])
+        message = issue["msg"].removeprefix("Value error, ")
+        lines.append(f"{field}: {message}" if field else message)
+
+    return "; ".join(lines)

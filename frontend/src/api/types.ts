@@ -294,7 +294,7 @@ export interface RedeemInit {
     token: string;
 }
 
-/** Step CA's own configuration; see webapp/app/routers/api_step_ca.py. */
+/** Step CA's own configuration; see webapp/app/routers/step_ca/. */
 export interface StepCAStatus {
     version: string;
     managed: boolean;

@@ -79,7 +79,8 @@ def redirect_uri() -> str:
 
 def provider_issuer(provider: IdentityProvider) -> str:
     """The namespace of the provider's user ids."""
-    return provider.issuer if provider.kind is ProviderKind.OIDC else provider.authorization_url
+    # the API doesn't store providers without it
+    return (provider.issuer if provider.kind is ProviderKind.OIDC else provider.authorization_url) or ""
 
 
 # --- client secrets ---
@@ -230,7 +231,7 @@ def _https(metadata: dict, name: str) -> str:
 
 async def _discover(client: httpx.AsyncClient, provider: IdentityProvider) -> dict:
     metadata = await _request(client, "Reading the provider's configuration", "GET",
-                              provider.issuer.rstrip("/") + "/.well-known/openid-configuration")
+                              provider_issuer(provider).rstrip("/") + "/.well-known/openid-configuration")
 
     if not isinstance(metadata, dict) or metadata.get("issuer") != provider.issuer:
         actual = metadata.get("issuer") if isinstance(metadata, dict) else None
@@ -267,7 +268,7 @@ async def authorization_request(provider: IdentityProvider, *, state: str, nonce
         async with await _client() as client:
             url = _https(await _discover(client, provider), "authorization_endpoint")
     else:
-        url = provider.authorization_url
+        url = provider_issuer(provider)
 
     return url + ("&" if "?" in url else "?") + urlencode(params)
 
@@ -290,7 +291,7 @@ def _verify_id_token(token: Any, keys: Any, provider: IdentityProvider, nonce: s
                             issuer=provider.issuer, leeway=60, options={"require": ["exp", "iat", "sub", "aud", "iss"]})
     except IdentityError:
         raise
-    except Exception as e:  # noqa: whatever is wrong with it, it can't be trusted
+    except Exception as e:  # whatever is wrong with it, it can't be trusted
         raise IdentityError(f"The provider's ID token is invalid ({e.__class__.__name__}: {e}).")
 
     if claims.get("nonce") != nonce:
@@ -332,7 +333,7 @@ async def fetch_user_data(provider: IdentityProvider, *, code: str, nonce: str, 
             form |= {"client_id": provider.client_id, "client_secret": secret}
 
         tokens = await _request(client, "Exchanging the authorization code", "POST",
-                                _https(metadata, "token_endpoint") if is_oidc else provider.token_url, data=form, auth=auth)
+                                _https(metadata, "token_endpoint") if is_oidc else provider.token_url or "", data=form, auth=auth)
         access_token = tokens.get("access_token") if isinstance(tokens, dict) else None
         bearer = {"Authorization": f"Bearer {access_token}"}
 

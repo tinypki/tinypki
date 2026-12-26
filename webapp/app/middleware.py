@@ -28,7 +28,6 @@ class AccessInfo(TypedDict, total=False):
 class StructLogMiddleware:
     def __init__(self, app: ASGIApp):
         self.app = app
-        pass
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         # If the request is not an HTTP request, we don't need to do anything special
@@ -83,7 +82,8 @@ class StructLogMiddleware:
             http_method = scope["method"]
             http_version = scope["http_version"]
             # with what an identity provider sends the browser back with, somebody signs in: that has no place in a log
-            url = scope["path"] if scope["path"] in CALLBACK_PATHS else get_path_with_query_string(scope)
+            url = scope["path"] if scope["path"] in CALLBACK_PATHS else \
+                get_path_with_query_string(scope)  # type: ignore[arg-type]
 
             if logged:
                 # Recreate the Uvicorn access log format, but add all parameters as structured information

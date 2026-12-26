@@ -99,14 +99,14 @@ async def ensure_server_cert(directory: str, hostname: str, file_name: str = FIL
         return
 
     csr = CSR(cn=hostname, sans=[f"dns:{hostname}"])
-    csr.generate(KeySpec.from_string(KEY_ALGORITHM))
+    key = csr.generate(KeySpec.from_string(KEY_ALGORITHM))
 
     provisioner = await asyncio.to_thread(_provisioner)
     max_days = max(1, await get_provisioner_max_days(provisioner["name"]))
 
-    res = await sign_csr(
+    signed = await sign_csr(
         provisioner=provisioner,
-        csr_pem=csr.csr_pem_bytes.decode("ascii"),
+        csr_pem=csr.csr_pem,
         subject=hostname,
         sans=[hostname],
         not_before="-1m",
@@ -114,11 +114,11 @@ async def ensure_server_cert(directory: str, hostname: str, file_name: str = FIL
         template_data={},
     )
 
-    chain = [res["cert"]] + [c for c in res["chain"] if c != res["cert"]]
+    chain = [signed.cert, *(c for c in signed.chain if c != signed.cert)]
     _write(directory, b"".join(c.public_bytes(Encoding.PEM) for c in chain)
-           + csr.private_key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()), file_name)
+           + key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()), file_name)
     logger.info("Issued the reverse proxy's certificate", hostname=hostname,
-                not_after=res["cert"].not_valid_after_utc.isoformat())
+                not_after=signed.cert.not_valid_after_utc.isoformat())
 
 
 async def try_ensure_server_cert(directory: str, hostname: str) -> bool:
@@ -127,7 +127,7 @@ async def try_ensure_server_cert(directory: str, hostname: str) -> bool:
         return True
     except NoDefaultProvisioner:
         logger.info("The reverse proxy's certificate will be issued after bootstrap", hostname=hostname)
-    except Exception as e:  # noqa
+    except Exception as e:
         logger.warning("Unable to issue the reverse proxy's certificate, retrying", hostname=hostname,
                        error=f"{e.__class__.__name__}: {e}")
 

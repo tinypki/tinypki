@@ -1,0 +1,5 @@
+extend = "../webapp/pyproject.toml"
+
+[lint.per-file-ignores]
+# steps of end-to-end tests: long ones, with long lines, and with functions that are called before the loop around them goes on
+"e2e/*.py" = ["B023", "B905", "E501", "PLR0915"]
