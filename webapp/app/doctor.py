@@ -187,6 +187,16 @@ async def run_doctor(*, deep: bool = False) -> Report:
                       "TINYPKI_SECRET differs from the one the provisioner was stored with.")
                 continue
 
+            claims = next((q.get("claims") for q in listed if q.get("name") == p.name), None) or {}
+
+            if not claims.get("disableRenewal"):
+                r.add(f"Renewal with '{p.name}'", WARN, "not turned off: whoever has a certificate can get more of them from Step CA "
+                      "itself. Blocking an account or revoking the first certificate doesn't end those",
+                      "Restart the webapp, which turns it off." if p.name == TINYPKI_MANAGED_PROVISIONER and state
+                      and state.get("mode") == "managed" else
+                      "Set disableRenewal in the provisioner's claims (\"Don't allow renewal\" in the panel), unless something "
+                      "else renews its certificates.")
+
             notes = [n for n, on in (("default", p.is_default), ("panel sign-in", p.allows_sign_in)) if on]
             default = f" ({', '.join(notes)})" if notes else ""
 
@@ -331,6 +341,35 @@ async def run_doctor(*, deep: bool = False) -> Report:
             r.add("Names", OK, "everybody is recognized by alternative names")
 
     await _guard(r, "Names", names)
+
+    # --- certificates renewed past TinyPKI, before that was turned off ---
+    async def renewed():
+        from sqlalchemy.orm import aliased
+        from .dbmodels.tinypki import TinyInvitation
+
+        ours = aliased(Certificate)
+
+        with Session(engine) as session:
+            serials = session.exec(
+                select(Certificate.serial_no)
+                .outerjoin(Revocation, Revocation.serial_no == Certificate.serial_no)
+                .where(Revocation.serial_no.is_(None), Certificate.time_not_after > utc_now(),
+                       Certificate.provisioner_name.in_(select(TinyJWKProvisioner.name)),
+                       ~select(TinyInvitation.id).where(TinyInvitation.serial_no == Certificate.serial_no).exists(),
+                       select(ours.serial_no).join(TinyInvitation, TinyInvitation.serial_no == ours.serial_no)
+                       .where(ours.provisioner_name == Certificate.provisioner_name,
+                              ours.subject_name.is_not_distinct_from(Certificate.subject_name),
+                              ours.subject_alt_names == Certificate.subject_alt_names,
+                              ours.time_not_before <= Certificate.time_not_before).exists())
+                .order_by(Certificate.time_not_before)).all()
+
+        if serials:
+            r.add("Renewed certificates", WARN, f"{len(serials)} valid certificate(s) with the names of ones that TinyPKI issued, but "
+                                                f"not issued by it: {', '.join(serials[:5])}{', ...' if len(serials) > 5 else ''}",
+                  "Somebody probably renewed them with Step CA. They don't belong to any account, so blocking it doesn't revoke "
+                  "them. Look at them under \"Certificates\", and revoke the ones that shouldn't work.")
+
+    await _guard(r, "Renewed certificates", renewed)
 
     # --- identity providers, messages ---
     for provider in providers:

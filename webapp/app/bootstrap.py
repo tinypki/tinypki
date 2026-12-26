@@ -95,6 +95,9 @@ def _claims(max_duration: str) -> dict:
     return {
         "x509": {"enabled": True, "durations": {"default": "24h", "min": "5m", "max": max_duration}},
         "ssh": {"enabled": False},
+        # whoever has a certificate could otherwise get more of them from Step CA itself, past TinyPKI: blocking an account
+        # or revoking the certificate wouldn't end them. For installations from before: step_admin.keep_renewal_off()
+        "disableRenewal": True,
     }
 
 

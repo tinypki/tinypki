@@ -520,6 +520,11 @@ async def route_update_provisioner(name: Name, body: Annotated[ProvisionerUpdate
                          f"TinyPKI or a Step CA administrator needs certificates of this provisioner for "
                          f"{' and '.join(sorted(missing))} authentication.")
 
+        if is_own and not (body.claims and body.claims.disable_renewal):
+            raise _error(409, TinyPKIErrorReason.PROVISIONER_IN_USE,
+                         "Renewal has to stay off for TinyPKI's own provisioner: with it, collaborators could get certificates "
+                         "that TinyPKI doesn't revoke when their account is blocked.")
+
         if body.name != name and (stored or admins):
             # Step CA finds administrators by the provisioner's old name until it's restarted
             raise _error(409, TinyPKIErrorReason.PROVISIONER_IN_USE,

@@ -194,7 +194,7 @@ function SettingsForm({provisioner, outdated, onEdit, onSaved, onReload}: {
                         </Form.Item>
                         <Form.Item name="own_claims" label="Override the CA's defaults for certificates" valuePropName="checked"
                                    extra="Otherwise validity and renewal follow Step CA's own configuration file.">
-                            <Switch/>
+                            <Switch disabled={provisioner.is_own && provisioner.claims?.disable_renewal}/>
                         </Form.Item>
                         {ownClaims && (
                             <>
@@ -206,7 +206,9 @@ function SettingsForm({provisioner, outdated, onEdit, onSaved, onReload}: {
                                 <Form.Item>
                                     <Flex vertical gap={8}>
                                         <Form.Item name={["claims", "disable_renewal"]} valuePropName="checked" noStyle>
-                                            <Checkbox>Don't allow renewal</Checkbox>
+                                            <Checkbox disabled={provisioner.is_own && provisioner.claims?.disable_renewal}>
+                                                Don't allow renewal{provisioner.is_own && " (always for TinyPKI's own provisioner)"}
+                                            </Checkbox>
                                         </Form.Item>
                                         <Form.Item name={["claims", "allow_renewal_after_expiry"]} valuePropName="checked" noStyle>
                                             <Checkbox>Allow renewal of expired certificates</Checkbox>

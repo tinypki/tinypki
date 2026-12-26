@@ -81,7 +81,8 @@ anywhere by TinyPKI; delete the file afterwards.
 
 ### Without remote provisioner management
 
-Create a JWK provisioner for TinyPKI yourself and register it instead (put its password into
+Create a JWK provisioner for TinyPKI yourself, with `"disableRenewal": true` in its claims
+([why](setup-guide.md#using-an-existing-jwk-provisioner-instead)), and register it instead (put its password into
 `./stepca-admin-password`):
 
 ```

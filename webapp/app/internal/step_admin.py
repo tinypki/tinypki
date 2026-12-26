@@ -1,15 +1,21 @@
 """TinyPKI acting as its own Step CA admin (created by bootstrap in managed mode)."""
+import asyncio
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 
+import structlog
 from sqlmodel import Session
 
 from .provisioner_store import load_provisioner
-from ..config import TINYPKI_MANAGED_PROVISIONER, TINYPKI_STEP_ADMIN_SUBJECT
+from .settings import SETTING_BOOTSTRAP, get_setting
+from ..config import LOG_NAME, TINYPKI_MANAGED_PROVISIONER, TINYPKI_STEP_ADMIN_SUBJECT
 from ..dependencies import engine
 from ..stepapi.admin import AdminIdentity, StepAdminClient, issue_admin_identity
 
+logger = structlog.stdlib.get_logger(LOG_NAME)
+
 IDENTITY_VALIDITY = "24h"
+RETRY_SECONDS = 30
 
 _identity: Optional[AdminIdentity] = None
 
@@ -46,3 +52,33 @@ async def tinypki_admin_client(*, validity: str = IDENTITY_VALIDITY) -> Optional
         return None
 
     return StepAdminClient(_identity)
+
+
+async def _turn_renewal_off() -> None:
+    if (get_setting(SETTING_BOOTSTRAP) or {}).get("mode") != "managed":
+        # not bootstrapped yet, or a provisioner that TinyPKI can't change; doctor warns about those
+        return
+
+    client = await tinypki_admin_client()
+    provisioner = client and await client.get_provisioner(TINYPKI_MANAGED_PROVISIONER)
+
+    if not provisioner or (provisioner.get("claims") or {}).get("disableRenewal"):
+        return
+
+    provisioner["claims"] = {**(provisioner.get("claims") or {}), "disableRenewal": True}
+    await client.update_provisioner(TINYPKI_MANAGED_PROVISIONER, provisioner)
+    logger.info("Turned off the renewal of certificates in Step CA", provisioner=TINYPKI_MANAGED_PROVISIONER)
+
+
+async def keep_renewal_off() -> None:
+    """
+    Once after the start: before version 4.1, bootstrap left renewal on for TinyPKI's own provisioner, and it isn't repeated
+    with an update. New installations have it off from the beginning, and the panel doesn't turn it on.
+    """
+    while True:
+        try:
+            return await _turn_renewal_off()
+        except Exception as e:  # noqa
+            logger.warning("Unable to check that certificates can't be renewed in Step CA, retrying",
+                           error=f"{e.__class__.__name__}: {e}")
+            await asyncio.sleep(RETRY_SECONDS)

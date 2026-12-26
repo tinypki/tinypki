@@ -143,7 +143,7 @@ the moment they are invited, and they can't choose it. O and OU don't work well 
 [provisioner's template](setup-guide.md#certificate-templates), so everybody with a certificate from that provisioner has the same ones.
 
 * TinyPKI only knows the blueprint and the identity provider of certificates it issued itself. One that was renewed directly with
-  Step CA counts as another certificate, without them.
+  Step CA, which is only possible with other provisioners than `tinypki`, counts as another certificate, without them.
 * Conditions on the identity provider's own data, such as groups at GitHub, belong to the
   [blueprint](setup-guide.md#certificates-without-an-invitation). They are checked when the certificate is issued, not later.
 * A blueprint or identity provider that a group uses can't be deleted, and neither can a group that a service uses.

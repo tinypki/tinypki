@@ -813,7 +813,9 @@ def test_bundle(args, workdir: str) -> None:
             own = ca("GET", "/provisioners/tinypki")
             keep = {k: own[k] for k in ("name", "claims", "x509_template")}
             ca("PUT", "/provisioners/tinypki", **keep)
-            ca("PUT", "/provisioners/tinypki", 400, **{**keep, "claims": {"x509": {"default": "1h", "max": "1h"}}})
+            ca("PUT", "/provisioners/tinypki", 400, **{**keep, "claims": {"x509": {"default": "1h", "max": "1h"}, "disable_renewal": True}})
+            for claims in (None, {**own["claims"], "disable_renewal": False}):
+                ca("PUT", "/provisioners/tinypki", 409, **{**keep, "claims": claims})
             check(ca("GET", "/provisioners/tinypki") == own, "TinyPKI's provisioner must be unchanged")
             ca("DELETE", "/provisioners/tinypki", 409)
             ca("DELETE", "/provisioners/admin", 409)
@@ -1127,6 +1129,46 @@ print(json.dumps([token(age) for age in (0, 14 * 60, 17 * 60, -300)]))
             status, content, _ = https.request("GET", "/api/admins", cert=adm2)
             check(status == 401 and b"CLIENT_CERT_REVOKED" in content, f"revoked: {status} {content[:200]!r}")
             check(https.request("GET", "/api/admins", cert=adm)[0] == 200, "first admin must still work")
+
+        with step("bundle: certificates can't be renewed past TinyPKI"):
+            inv = https.json("POST", "/api/invitations/users", cert=adm, body={
+                "subject_mode": "DEFAULT", "req_default": {"subject_common_name": "renata", "subject_alt_names": ["dns:renata"]}})
+            renata = redeem_client_side(https, workdir, inv["redeem_code"], "renata", "/CN=renata", "DNS:renata")
+            step_ca = Http(f"https://localhost:{STEPCA_PORT}", https.cafile)
+
+            def renew(cert) -> int:
+                status, content, _ = step_ca.request("POST", "/1.0/renew", cert=cert)
+                if status == 201:
+                    open(copy[0], "w").write(json.loads(content)["crt"])
+                return status
+
+            def doctor() -> str:
+                return dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", check_rc=False).stdout
+
+            copy = os.path.join(workdir, "renata-copy.pem"), renata[1]
+            check(renew(renata) == 401, "Step CA must refuse to renew it")
+            # other provisioners, which earlier steps registered, may allow it
+            out = doctor()
+            check("Renewal with 'tinypki'" not in out and "Renewed certificates" not in out, out)
+            # as it was before version 4.1
+            dc("exec", "-T", "ca", "step", "ca", "provisioner", "update", "tinypki", "--disable-renewal=false", "--admin-subject", "step",
+               "--admin-provisioner", "admin", "--admin-password-file", "/run/secrets/ca/password",
+               "--ca-url", "https://localhost:9000", "--root", "/home/step/certs/root_ca.crt")
+            check(renew(renata) == 201, "Step CA must renew it now")
+            wait_until(lambda: https.request("GET", "/api/me", cert=copy)[0] == 200, "the copy to work", timeout=30)
+            check("Renewal with 'tinypki'" in doctor(), "doctor must warn")
+            before = https.json("GET", "/api/step-ca/provisioners/tinypki", cert=adm)
+            dc("restart", "webapp")
+            https.wait_ready("TinyPKI after a restart")
+            wait_until(lambda: renew(renata) == 401, "TinyPKI to turn renewal off", timeout=60)
+            check(renew(copy) == 401, "the copy can't be renewed either")
+            after = https.json("GET", "/api/step-ca/provisioners/tinypki", cert=adm)
+            check({k: v for k, v in after.items() if k not in ("claims", "revision")} == {k: v for k, v in before.items() if k not in ("claims", "revision")}
+                  and after["claims"] == {**before["claims"], "disable_renewal": True}, f"nothing else may change: {before} {after}")
+            out = doctor()
+            check("Renewal with 'tinypki'" not in out and serial_of(copy[0]) in out and serial_of(renata[0]) not in out, out)
+            https.json("POST", "/api/x509/revoke", cert=adm, body={"serial_no": serial_of(copy[0]), "reason": "superseded"})
+            check("Renewed certificates" not in doctor(), "nothing is left")
 
         with step("bundle: a revocation that can't be read counts too"):
             inv = https.json("POST", "/api/invitations/users", cert=adm, body={

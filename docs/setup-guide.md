@@ -496,7 +496,7 @@ the browser (Firefox has a store of its own). TinyPKI keeps neither the key nor 
 
 ### When a certificate expires
 
-Certificates of collaborators aren't renewed, and TinyPKI **doesn't remind anybody**. Invite the person again before the date on the page
+Certificates of collaborators aren't renewed, neither by TinyPKI nor with Step CA's own API, and TinyPKI **doesn't remind anybody**. Invite the person again before the date on the page
 "Certificates"; the old certificate works until it expires. This goes for administrators too: when the last administrator's
 certificate has expired, `admin-link` [lets you in again](#panel-users).
 
@@ -656,7 +656,8 @@ When somebody leaves, or no longer needs access:
    revokes all certificates it obtained and prevents new ones.
 3. **Invitations:** delete the ones for them that haven't been redeemed.
 4. **Certificates:** search for their name and e-mail address, and revoke what is left. Certificates from an invitation without
-   signing in don't belong to any account, so only this step finds them. Think of their devices and services too.
+   signing in don't belong to any account, so only this step finds them, and neither do ones renewed with Step CA, if
+   [renewal is allowed](#using-an-existing-jwk-provisioner-instead). Think of their devices and services too.
 
 Services that accept the certificates have to check the CRL (see [CRL](#crl) for its address) and refresh it regularly. Otherwise
 a revoked certificate still works there.
@@ -706,7 +707,10 @@ If Step CA doesn't have remote provisioner management enabled, register an exist
 ```
 docker compose run --rm bootstrap python3 -m app.cli bootstrap --provisioner my-provisioner --provisioner-password-file /path/to/password
 ```
-TinyPKI then uses that provisioner as-is: configure its template and maximum duration in Step CA yourself. If no other
+TinyPKI then uses that provisioner as-is: configure its template and maximum duration in Step CA yourself, and set
+`"disableRenewal": true` in its claims. Otherwise whoever has a certificate and can connect to Step CA can renew it there, as often as they
+like, and TinyPKI doesn't revoke those copies when their account is blocked. The same goes for provisioners that you register in the
+panel. `doctor` warns about it. If no other
 provisioner is allowed for signing in to the panel yet, this one is.
 
 JWK provisioners that TinyPKI uses, here or in the panel, need an EC key (P-256, which is Step CA's default, P-384 or
@@ -759,7 +763,12 @@ full name could pass for somebody's e-mail address. If you don't use common name
 * Blueprints for self-service that have only a common name give no certificates until you add an alternative name, and invitations with
   only a common name can't be redeemed.
 
-`doctor` lists the names, blueprints and invitations that this concerns.
+Certificates that TinyPKI issued through its own provisioner, `tinypki`, can't be renewed with Step CA (`step ca renew`) any more; TinyPKI turns
+this off when it starts. Before, whoever could connect to Step CA could go on using a renewed copy after their account was blocked. Devices
+that renew themselves need an [ACME provisioner](#acme-for-servers), or a new invitation in time.
+
+`doctor` lists the names, blueprints and invitations that this concerns, and valid certificates that were probably renewed: **revoke the ones that
+shouldn't work**.
 
 ## Backup and restore
 
