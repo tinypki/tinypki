@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import List, Optional
 
-from sqlalchemy import Enum as SAEnum, Index, UniqueConstraint, text
+from sqlalchemy import BigInteger, Enum as SAEnum, Index, UniqueConstraint, text
 from sqlalchemy.orm import RelationshipProperty
 from sqlmodel import Field, SQLModel, Column, JSON, ARRAY, String
 from sqlmodel import Integer, Relationship
@@ -63,6 +63,22 @@ class TinySetting(SQLModel, table=True):
     key: str = Field(primary_key=True)
     value: dict = Field(sa_column=Column(JSON, nullable=False))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class AuditEvent(SQLModel, table=True):
+    """Who did what, kept apart from the log (internal/audit.py)."""
+    __tablename__ = "auditevent"
+
+    id: Optional[int] = Field(default=None, sa_column=Column(BigInteger, primary_key=True))
+    time: datetime = Field(default_factory=lambda: datetime.now(timezone.utc).replace(tzinfo=None), index=True)
+    event: str
+    # a panel user's or a collaborator's identity
+    by: Optional[str] = None
+    # address
+    client: Optional[str] = None
+    # as in the log
+    request_id: Optional[str] = None
+    details: dict = Field(sa_column=Column(JSON, nullable=False))
 
 
 class TinyAdmin(SQLModel, table=True):

@@ -9,13 +9,13 @@ from sqlmodel import Session, func, or_, select
 from ..dbmodels.tinypki import Account
 from ..dependencies import get_session
 from ..internal.access import is_operator, operator_access
+from ..internal.audit import audit
 from ..internal.account_revocation import REVOCATION_ERRORS, revoke_account_certificates
 from ..internal.admins import is_panel_certificate
 from ..internal.api_examples import ISSUED_AT, SERIAL_NO, errors
 from ..internal.enrollment import utc_now
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.self_service import account_certificates, cancel_pending
-from ..middleware import app_logger
 
 router = APIRouter()
 
@@ -106,8 +106,8 @@ async def route_api_block_account(account_id: AccountId, request: Request, sessi
     await asyncio.to_thread(block)
 
     serials = await revoke_account_certificates(session, [account_id])
-    app_logger.info("Account blocked", account_id=account_id, revoked_certificates=serials,
-                    by=request.state.auth_client_cert["identity"])
+    audit("Account blocked", account_id=account_id, revoked_certificates=serials,
+          by=request.state.auth_client_cert["identity"])
 
 
 @router.post("/api/accounts/{account_id}/unblock", status_code=204, summary="Let an account get certificates again",
@@ -119,4 +119,4 @@ def route_api_unblock_account(account_id: AccountId, request: Request, session: 
     account.blocked, account.wrong_codes = False, 0
     session.add(account)
     session.commit()
-    app_logger.info("Account unblocked", account_id=account_id, by=request.state.auth_client_cert["identity"])
+    audit("Account unblocked", account_id=account_id, by=request.state.auth_client_cert["identity"])

@@ -20,6 +20,7 @@ from .internal.gateway_config import keep_services_published
 from .internal.portal import admission, needs_admission
 from .internal.proxy import client_address, forwarded_client_cert
 from .internal.server_cert import keep_server_certs, own_certificates, try_ensure_server_cert
+from .internal.audit import audit, audit_hourly, keep_audit_short
 from .internal.step_admin import keep_renewal_off
 from .stepapi.ca_fingerprint import write_ca_bundle
 from .internal.exc import TinyPKIError, TinyPKIErrorReason
@@ -45,7 +46,8 @@ async def app_lifespan(_app: FastAPI):
                 app_logger.warning("Unable to write Step CA certificates, retrying", error=f"{e.__class__.__name__}: {e}")
                 await asyncio.sleep(3)
 
-    tasks = [asyncio.create_task(indexer.run_forever()), asyncio.create_task(keep_renewal_off())]
+    tasks = [asyncio.create_task(indexer.run_forever()), asyncio.create_task(keep_renewal_off()),
+             asyncio.create_task(keep_audit_short())]
 
     if certificates := own_certificates():
         # before the application is ready, so that the reverse proxies start with their certificates
@@ -140,7 +142,31 @@ async def authenticate(request: Request, call_next):
         app_logger.warning("Cross-site request refused", origin=request.headers.get("origin"))
         return TinyPKIError(403, TinyPKIErrorReason.CROSS_SITE_REQUEST).to_response()
 
-    return await call_next(request)
+    try:
+        response = await call_next(request)
+    except Exception:
+        # something may have been changed before
+        await _remember(request, 500)
+        raise
+
+    await _remember(request, response.status_code)
+    return response
+
+
+async def _remember(request: Request, status: int) -> None:
+    """That somebody used the panel, and everything they changed or tried to. What exactly, the endpoints say themselves."""
+    client = request.state.auth_client_cert
+
+    if not client["role"]:
+        return
+
+    who = {"by": client["identity"], "client": client_address(request)}
+
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        await audit_hourly((client["serial_no"], who["client"]), "Panel used", **who, serial_no=client["serial_no"])
+    else:
+        await asyncio.to_thread(audit, "Panel request", **who, serial_no=client["serial_no"], method=request.method,
+                                path=request.scope["path"], status=status)
 
 
 @app.middleware("http")

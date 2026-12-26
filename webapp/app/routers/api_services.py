@@ -9,6 +9,7 @@ from sqlmodel import Session, select
 from ..dbmodels.index import Certificate
 from ..dbmodels.tinypki import AccessGroup, IdentityProvider, Service, TinyBlueprint
 from ..dependencies import get_session
+from ..internal.audit import audit
 from ..internal.admins import normalize_identity
 from ..internal.api_examples import ROOT_PEM, SERIAL_NO, errors, examples
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
@@ -16,7 +17,6 @@ from ..internal.features import Feature, check_any_enabled
 from ..internal.gateway import Rule, certificate_facts, decide_all, forget_decisions, service_url
 from ..internal.gateway_config import Certificates, HostHeader, ServiceHostname, Upstream, problem_of, publish_services
 from ..internal.validators import NonEmptyStr
-from ..middleware import app_logger
 
 router = APIRouter()
 
@@ -100,7 +100,7 @@ def _check_rules(session: Session, rules: list[Rule]) -> None:
 
 
 def _log(request: Request, event: str, **kw) -> None:
-    app_logger.info(event, by=request.state.auth_client_cert["identity"], **kw)
+    audit(event, by=request.state.auth_client_cert["identity"], **kw)
 
 
 @router.get("/api/access-groups", summary="List access groups")

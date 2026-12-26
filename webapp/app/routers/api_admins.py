@@ -8,6 +8,7 @@ from sqlmodel import Session
 
 from ..dbmodels.tinypki import AdminRole
 from ..dependencies import get_session
+from ..internal.audit import audit
 from ..internal.admins import (list_admins, remove_admin, admin_certificates, certificates_by_identity,
                                get_removable_admin, set_role)
 from ..internal.api_examples import errors
@@ -68,8 +69,8 @@ def route_api_set_role(identity: Annotated[str, Path(examples=["anna-admin"])], 
     become an operator.
     """
     admin = set_role(session, identity, body.role, datetime.now(timezone.utc).replace(tzinfo=None))
-    app_logger.info("Role of a panel user changed", identity=admin.identity, role=admin.role.value,
-                    by=request.state.auth_client_cert["identity"])
+    audit("Role of a panel user changed", identity=admin.identity, role=admin.role.value,
+          by=request.state.auth_client_cert["identity"])
 
 
 @router.delete("/api/admins/{identity:path}", status_code=204, summary="Remove a panel user",
@@ -110,6 +111,6 @@ async def route_api_remove_admin(identity: Annotated[str, Path(examples=["anna-a
             raise TinyPKIError(502, TinyPKIErrorReason.REVOKE_GENERIC_ERR)
 
     remove_admin(session, admin.identity, now)
-    app_logger.info("Panel user removed", identity=admin.identity, revoked_certificates=serials,
-                    deleted_invitations=cancelled,
-                    by=request.state.auth_client_cert["identity"])
+    audit("Panel user removed", identity=admin.identity, revoked_certificates=serials,
+          deleted_invitations=cancelled,
+          by=request.state.auth_client_cert["identity"])

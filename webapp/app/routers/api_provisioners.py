@@ -10,13 +10,13 @@ from sqlmodel import Session, select
 from ..config import TINYPKI_MANAGED_PROVISIONER
 from ..dbmodels.tinypki import TinyJWKProvisioner
 from ..dependencies import get_session
+from ..internal.audit import audit
 from ..internal.admins import check_not_last_sign_in_provisioner, set_sign_in
 from ..internal.api_examples import errors
 from ..internal.exc import ProvisionerNotFound, TinyPKIError, TinyPKIErrorReason
 from ..internal.gateway import forget_decisions
 from ..internal.provisioner_store import save_provisioner
 from ..internal.validators import NonEmptyStr
-from ..middleware import app_logger
 from ..stepapi.provisioner import get_provisioner_jwk
 
 router = APIRouter()
@@ -106,8 +106,8 @@ def route_api_set_sign_in(name: Annotated[str, _NAME], body: SignInRequest, requ
 
     set_sign_in(session, provisioner, body.allowed, _now())
     forget_decisions()
-    app_logger.info("Signing in with a provisioner's certificates changed", name=name, allowed=body.allowed,
-                    by=request.state.auth_client_cert["identity"])
+    audit("Signing in with a provisioner's certificates changed", name=name, allowed=body.allowed,
+          by=request.state.auth_client_cert["identity"])
 
 
 @router.delete("/api/provisioners/{name:path}", status_code=204, summary="Remove a registered JWK provisioner",

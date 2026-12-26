@@ -1,4 +1,5 @@
 import logging
+from contextvars import ContextVar
 
 import structlog
 from structlog.types import EventDict, Processor
@@ -11,6 +12,14 @@ def drop_color_message_key(_, __, event_dict: EventDict) -> EventDict:
     """
     event_dict.pop("color_message", None)
     return event_dict
+
+
+# set while a request is handled that mustn't take space in the log (internal/log_budget.py)
+quiet: ContextVar[bool] = ContextVar("quiet", default=False)
+
+
+def _unless_quiet(record: logging.LogRecord) -> bool:
+    return record.levelno >= logging.ERROR or not quiet.get()
 
 
 def setup_logging(json_logs: bool = False, log_level: str = "INFO"):
@@ -65,6 +74,7 @@ def setup_logging(json_logs: bool = False, log_level: str = "INFO"):
     # Reconfigure the root logger to use our structlog formatter, effectively emitting the logs via structlog
     handler = logging.StreamHandler()
     handler.setFormatter(formatter)
+    handler.addFilter(_unless_quiet)
     root_logger = logging.getLogger()
     root_logger.addHandler(handler)
     root_logger.setLevel(log_level.upper())

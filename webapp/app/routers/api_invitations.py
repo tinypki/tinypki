@@ -9,6 +9,7 @@ from ..config import REQUIRE_CODE
 from ..dbmodels.tinypki import Account, AdminRole, IdentityProvider, KeygenFlow, InvitationStatus, TinyInvitation, TinyBlueprint, SubjectMode
 from ..dependencies import get_session
 from ..internal.access import is_operator, operator_access
+from ..internal.audit import audit
 from ..internal.api_examples import REDEEM_CODE, SERIAL_NO, detail_errors, examples
 from ..internal.features import Feature, check_code_required, check_provider_enabled, enabled_providers, needs_any
 from ..internal.invitation_logic import create_invitation, delete_invitation, get_deletable_invitation
@@ -275,6 +276,9 @@ async def api_create_invitation(
     except TinyPKIError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message)
 
+    audit("Invitation created", by=request.state.auth_client_cert["identity"], invitation_id=invitation.id, blueprint=blueprint_name,
+          subject=invitation.subject_common_name, alt_names=invitation.subject_alt_names,
+          grants_role=invitation.grants_role and invitation.grants_role.value)
     return InvitationCreateResponse(
         id=invitation.id,
         subject_common_name=invitation.subject_common_name,

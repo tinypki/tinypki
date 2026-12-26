@@ -8,6 +8,7 @@ TinyPKI command line.
     python -m app.cli allow-sign-in tinypki
     python -m app.cli proxy-token
     python -m app.cli doctor
+    python -m app.cli audit --days 7
 """
 import argparse
 import asyncio
@@ -99,6 +100,7 @@ def cmd_allow_sign_in(args) -> int:
     from .dbmodels.tinypki import TinyJWKProvisioner
     from .dependencies import engine
     from .internal.admins import administrators_certificates, list_serials
+    from .internal.audit import audit
 
     with Session(engine) as session:
         provisioner = session.get(TinyJWKProvisioner, args.provisioner)
@@ -113,6 +115,7 @@ def cmd_allow_sign_in(args) -> int:
         provisioner.allows_sign_in = True
         session.add(provisioner)
         session.commit()
+        audit("Signing in with a provisioner's certificates changed", by="command line", name=provisioner.name, allowed=True)
 
         print(f"Administrators can sign in with certificates issued through provisioner '{args.provisioner}'.")
 
@@ -164,6 +167,24 @@ def cmd_doctor(args) -> int:
     report = asyncio.run(run_doctor(deep=args.deep))
     print_report(report)
     return 1 if report.failed else 0
+
+
+def cmd_audit(args) -> int:
+    import json
+    from datetime import datetime, timedelta, timezone
+    from sqlmodel import Session, select
+    from .dbmodels.tinypki import AuditEvent
+    from .dependencies import engine
+
+    since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=args.days)
+
+    with Session(engine) as session:
+        for e in session.exec(select(AuditEvent).where(AuditEvent.time >= since).order_by(AuditEvent.time, AuditEvent.id)
+                              .execution_options(yield_per=1000)):
+            print(json.dumps({"time": e.time.isoformat() + "Z", "event": e.event, "by": e.by, "client": e.client,
+                              "request_id": e.request_id, **e.details}, ensure_ascii=False))
+
+    return 0
 
 
 def cmd_bootstrap(args) -> int:
@@ -242,6 +263,10 @@ def main(argv=None) -> int:
     p.add_argument("--deep", action="store_true",
                    help="Also authenticate to Step CA's admin API as TinyPKI (issues a short-lived certificate)")
     p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("audit", help="Print who changed what and who used which service, one JSON object per line")
+    p.add_argument("--days", type=float, default=7, help="How far back (default: 7 days)")
+    p.set_defaults(func=cmd_audit)
 
     p = sub.add_parser("proxy-token", help="Print the token that the reverse proxies send in the header X-TinyPKI-Proxy, for tests")
     p.add_argument("--extranet", action="store_true", help="The token for the portal, which the DMZ expects, instead of the panel's")

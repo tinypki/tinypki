@@ -3,11 +3,14 @@ from typing import TypedDict
 
 import structlog
 from asgi_correlation_id import correlation_id
+from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 from uvicorn.protocols.utils import get_path_with_query_string
 
 from . import config
+from .custom_logger import quiet
+from .internal.log_budget import log_budget
 
 app_logger = structlog.stdlib.get_logger(config.LOG_NAME)
 access_logger = structlog.stdlib.get_logger(config.LOG_ACCESS_NAME)
@@ -37,6 +40,9 @@ class StructLogMiddleware:
         structlog.contextvars.bind_contextvars(request_id=correlation_id.get())
 
         info = AccessInfo()
+        request = Request(scope)
+        logged = log_budget.allows(request)
+        token = quiet.set(not logged)
 
         # Inner send function
         async def inner_send(message):
@@ -64,6 +70,14 @@ class StructLogMiddleware:
             )
             await response(scope, receive, send)
         finally:
+            if not logged:
+                log_budget.count(request, info.get("status_code", 500))
+
+            quiet.reset(token)
+
+            if summary := log_budget.summary():
+                app_logger.warning("Requests from the public weren't logged one by one, because there were too many", **summary)
+
             process_time = time.perf_counter_ns() - info["start_time"]
             client_host, client_port = scope["client"]
             http_method = scope["method"]
@@ -71,16 +85,17 @@ class StructLogMiddleware:
             # with what an identity provider sends the browser back with, somebody signs in: that has no place in a log
             url = scope["path"] if scope["path"] in CALLBACK_PATHS else get_path_with_query_string(scope)
 
-            # Recreate the Uvicorn access log format, but add all parameters as structured information
-            access_logger.info(
-                f"""{client_host}:{client_port} - "{http_method} {scope["path"]} HTTP/{http_version}" {info.get("status_code", 500)}""",
-                http={
-                    "url": str(url),
-                    "status_code": info.get("status_code", 500),
-                    "method": http_method,
-                    "request_id": correlation_id.get(),
-                    "version": http_version,
-                },
-                network={"client": {"ip": client_host, "port": client_port}},
-                duration=process_time,
-            )
+            if logged:
+                # Recreate the Uvicorn access log format, but add all parameters as structured information
+                access_logger.info(
+                    f"""{client_host}:{client_port} - "{http_method} {scope["path"]} HTTP/{http_version}" {info.get("status_code", 500)}""",
+                    http={
+                        "url": str(url),
+                        "status_code": info.get("status_code", 500),
+                        "method": http_method,
+                        "request_id": correlation_id.get(),
+                        "version": http_version,
+                    },
+                    network={"client": {"ip": client_host, "port": client_port}},
+                    duration=process_time,
+                )

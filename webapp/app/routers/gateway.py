@@ -1,12 +1,16 @@
 """What the reverse proxy asks about every request to a service behind it. It can't be reached from outside."""
 from html import escape
+import hashlib
 from typing import Optional
+
+from cryptography import x509
 
 from fastapi import APIRouter, Query, Request, Response
 from starlette.responses import HTMLResponse
 
 from ..config import TINYPKI_PUBLIC_URL
 from ..internal.access import GATEWAY_PATH
+from ..internal.audit import audit_hourly
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.gateway import AccessRefused, Grant, authorize
 from ..internal.proxy import client_address, forwarded_client_cert
@@ -70,9 +74,20 @@ def _identity_headers(grant: Grant) -> list[tuple[bytes, bytes]]:
     return [(k.lower().encode("ascii"), v.strip().encode("utf-8")) for k, v in values.items() if v and v.strip()]
 
 
+def _key(cert_der: bytes) -> bytes:
+    return hashlib.sha256(cert_der).digest()
+
+
+def _serial_no(cert_der: bytes) -> Optional[str]:
+    try:
+        return str(x509.load_der_x509_certificate(cert_der).serial_number)
+    except ValueError:
+        return None
+
+
 @router.get(GATEWAY_PATH)
 async def route_gateway_authorize(request: Request, hostname: Optional[str] = Query(default=None)) -> Response:
-    client = client_address(request)
+    client, cert_der = client_address(request), None
 
     try:
         cert_der = forwarded_client_cert(request)
@@ -86,11 +101,21 @@ async def route_gateway_authorize(request: Request, hostname: Optional[str] = Qu
         who = {"identity": e.facts.name, "serial_no": e.facts.serial_no, "trusted_provisioner": e.decision.trusted} \
             if isinstance(e, AccessRefused) else {}
         app_logger.warning("Access to a service refused", hostname=hostname, reason=e.reason.name, client=client, **who)
+
+        if cert_der:
+            # Caddy has verified it, so it's from the CA, though maybe revoked. A name in it isn't believed then
+            who.setdefault("serial_no", _serial_no(cert_der))
+            await audit_hourly((hostname, _key(cert_der), e.reason.name), "Access to a service refused", client=client,
+                               by=who.pop("identity", None), hostname=hostname, reason=e.reason.name, **who)
+
         return _refusal(request, e)
 
     if is_new:
         app_logger.info("Access to a service granted", hostname=hostname, client=client, identity=grant.facts.name,
                         serial_no=grant.facts.serial_no, collaborators=grant.decision.collaborators, groups=grant.decision.groups)
+
+    await audit_hourly((hostname, _key(cert_der)), "Service used", by=grant.facts.name, client=client, hostname=hostname,
+                       serial_no=grant.facts.serial_no)
 
     response = Response(status_code=200)
 

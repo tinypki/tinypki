@@ -1005,7 +1005,7 @@ def test_bundle(args, workdir: str) -> None:
                 https.json("POST", "/public/api/redeem/server-side", body=body, expect=401)
                 https.json("POST", "/public/api/redeem/client-side", body={**body, "csr": csr}, expect=401)
             logs = dc.logs("webapp")
-            check("Invalid redeem token" in logs and "Traceback" not in logs, "anybody can send these, so they must not cost a traceback")
+            check("Traceback" not in logs, "anybody can send these, so they must not cost a traceback")
             # they are good for 15 minutes
             made = dc("exec", "-T", "webapp", "python3", "-c", """
 import json, time, types
@@ -1406,6 +1406,24 @@ print(json.dumps([token(age) for age in (0, 14 * 60, 17 * 60, -300)]))
                 answers = json.loads(flood.result().stdout)
             check(len(statuses) > 10 and set(statuses) == {200}, f"another address during the flood: {statuses}")
             check(answers["429"] > 500, f"answers to the flood: {answers}")
+
+        with step("bundle: a flood doesn't fill the log, and what was done before is remembered"):
+            def audited(event: str) -> list[dict]:
+                lines = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "audit").stdout.splitlines()
+                return [e for e in map(json.loads, lines) if e["event"] == event]
+
+            time.sleep(1)
+            lines = [line for line in dc.logs("webapp").splitlines() if "10.1.2.3" in line or "redeem/session" in line]
+            check(0 < len(lines) < 400, f"{len(lines)} lines about {answers}")
+            for _ in range(5):
+                https.request("GET", "/public/healthz")
+            check("/public/healthz" not in dc.logs("webapp"), "health checks aren't logged")
+            wait_until(lambda: "weren't logged one by one" in dc.logs("webapp"), "the summary", timeout=90)
+            revoked = audited("Certificate revoked")
+            check(revoked and all(e["by"] == "tinyadmin" and e["serial_no"] for e in revoked), f"from before the restore: {revoked}")
+            check(any(e["path"] == "/api/x509/revoke" and e["status"] == 200 and e["client"] and e["request_id"] == revoked[-1]["request_id"]
+                      for e in audited("Panel request")), "the request")
+            check(audited("Invitation created") and audited("Panel used"), "events")
 
         with step("bundle: redeeming is rate limited"):
             statuses = [https.request("POST", "/public/api/redeem/init", body={"redeem_code": "AAAA-AAAA-AAAA-AAAA-AAAA"})[0]
@@ -2783,6 +2801,12 @@ asyncio.run(main())
             out = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", "--deep", check_rc=False)
             check(out.returncode == 0 and "operator" in out.stdout and "accepts the connection" in out.stdout,
                   out.stdout + out.stderr)
+            events = [json.loads(line) for line in dc("exec", "-T", "webapp", "python", "-m", "app.cli", "audit").stdout.splitlines()]
+            services = [e for e in events if e["event"] == "Service used"]
+            check(services and len({(e["serial_no"], e["hostname"], e["time"][:13]) for e in services}) <= len(services) < 100, f"{services}")
+            for event in ("Access to a service refused", "Account blocked", "Account blocked after too many wrong one-time codes",
+                          "Certificate requested without an invitation", "Service created", "Role of a panel user changed"):
+                check(any(e["event"] == event for e in events), f"no event: {event}")
             # the migrations create what the models describe
             out = dc("exec", "-T", "webapp", "alembic", "check", check_rc=False)
             check(out.returncode == 0, out.stdout + out.stderr)

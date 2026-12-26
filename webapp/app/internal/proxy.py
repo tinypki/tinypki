@@ -72,6 +72,11 @@ def forwarded_client_cert(request: Request) -> Optional[bytes]:
         raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_INVALID)
 
 
+def sends_certificate(request: Request) -> bool:
+    """Whether a reverse proxy sends one with the request, readable or not."""
+    return _split(request)[1] not in ("", _CADDY_PLACEHOLDER)
+
+
 def client_address(request: Request) -> str:
     """
     Address of the client, for rate limits and logs. The proxy's X-Forwarded-For is only believed together with its

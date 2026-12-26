@@ -312,6 +312,27 @@ a flood of requests to it can slow down the panel and the services behind the ga
 
 TinyPKI opens up to 56 connections to PostgreSQL altogether, which matters if it shares the server with something else.
 
+### Logs and audit events
+
+The containers' logs are limited to 100 MB each, so that nobody can fill the disk. The oldest lines are deleted first. So that a flood of
+requests doesn't push out everything else, `webapp` logs at most 60 requests a minute from one address and 600 altogether among those
+that anybody can send, and once a minute says how many more there were. `/public/healthz` isn't logged.
+
+What has to be known later is also in TinyPKI's database, where no stranger can push it out:
+
+* everything that was changed in the panel or with its API, or refused to somebody signed in: who, when, from which address,
+* that somebody used the panel or a [service](services.md), or was refused by one, once an hour for each certificate,
+* accounts blocked and invitations cancelled because of wrong one-time codes, and certificates obtained without an invitation.
+
+This prints it, one JSON object per line, for the last 7 days unless you say otherwise:
+```
+docker compose exec -T webapp python -m app.cli audit --days 30
+```
+Events are deleted after a year; change it with `TINYPKI_AUDIT_DAYS` in the environment of `webapp`, in a `compose.override.yml` (`0`
+keeps them forever). They are part of the [backup](#backup-and-restore). Whoever takes over `webapp` or the database can delete them, so
+if you need to rule that out, also send the logs to another machine, with one of
+[Docker's logging drivers](https://docs.docker.com/engine/logging/configure/).
+
 ### Secrets
 
 On every start the one-off `secrets` service generates the secrets that don't exist yet into the `secrets` volume,

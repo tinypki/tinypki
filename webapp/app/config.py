@@ -233,6 +233,9 @@ PUBLIC_PROXY_CACHE_INTERVAL = int(get_env_var("PUBLIC_PROXY_CACHE_INTERVAL", "10
 # 0 disables the limit
 TINYPKI_REDEEM_RATE_LIMIT = int(get_env_var("TINYPKI_REDEEM_RATE_LIMIT", "30"))
 
+# How many days the audit events are kept in the database (internal/audit.py); 0 keeps them forever
+TINYPKI_AUDIT_DAYS = int(get_env_var("TINYPKI_AUDIT_DAYS", "365"))
+
 # --- feature switches (internal/features.py) ---
 
 # For the whole installation: every request that would use a feature that is off is refused, whoever sends it

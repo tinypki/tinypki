@@ -15,6 +15,7 @@ from ..config import CERTS_PER_PAGE
 from ..dbmodels.index import Revocation, Certificate
 from ..dependencies import get_session, SessionDep
 from ..internal.access import is_operator, operator_access
+from ..internal.audit import audit
 from ..internal.admins import is_panel_certificate
 from ..internal.api_examples import (CERT_PEM, EXPIRES_AT, FINGERPRINT, ISSUED_AT, PROVISIONER_ID, REVOKED_AT, ROOT_PEM,
                                      SERIAL_NO, errors)
@@ -299,6 +300,8 @@ async def route_api_x509_revoke(
         traceback.print_exc()
         raise TinyPKIError(500, TinyPKIErrorReason.REVOKE_GENERIC_ERR)
 
+    audit("Certificate revoked", by=request.state.auth_client_cert["identity"], serial_no=data.serial_no, reason=data.reason.value,
+          subject=cert and cert.subject_name, alt_names=cert and cert.subject_alt_names)
     return RevocationResponseData(status="ok")
 
 

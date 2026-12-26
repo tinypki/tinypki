@@ -16,6 +16,7 @@ from ..config import (STEPCA_URL, TINYPKI_ACME_URL, TINYPKI_ADMIN_URL, TINYPKI_C
                       TINYPKI_PUBLIC_URL, TINYPKI_STEP_ADMIN_SUBJECT)
 from ..dbmodels.tinypki import TinyJWKProvisioner
 from ..dependencies import get_session
+from ..internal.audit import audit
 from ..internal.admins import check_step_admin_name
 from ..internal.api_examples import ENCRYPTED_KEY, PROVISIONER_JWK, X509_TEMPLATE, errors, examples
 from ..internal.exc import ProvisionerNotFound, TinyPKIError, TinyPKIErrorReason
@@ -91,7 +92,7 @@ SessionDep = Annotated[Session, Depends(get_session)]
 
 
 def _audit(request: Request, action: str, **details) -> None:
-    app_logger.info(f"Step CA configuration: {action}", by=request.state.auth_client_cert["identity"], **details)
+    audit(f"Step CA configuration: {action}", by=request.state.auth_client_cert["identity"], **details)
 
 
 async def _reverted_if_locked_out(revert) -> None:

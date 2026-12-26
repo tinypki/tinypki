@@ -19,6 +19,7 @@ from sqlalchemy import delete, func, update
 from sqlmodel import Session, select
 
 from .admins import forget_unused_admin, invitation_identities, invitation_names
+from .audit import audit
 from .exc import TinyPKIError, TinyPKIErrorReason
 from .features import check_enrollment_enabled, check_kind_enabled
 from .identity import IdentityError, Profile, authorization_request, fetch_user_data, map_profile
@@ -410,7 +411,7 @@ def _burn_invitation(session: Session, invitation: TinyInvitation, now: datetime
                                 f"somebody else has the invitation code.")
     session.add(invitation)
     session.commit()
-    logger.warning("Invitation failed after too many wrong one-time codes", invitation_id=invitation.id)
+    audit("Invitation failed after too many wrong one-time codes", invitation_id=invitation.id)
 
     if invitation.grants_role:
         # as when an invitation to the panel is deleted: the name doesn't stay registered without anybody to use it
@@ -429,8 +430,8 @@ def _block_account(session: Session, account: Account) -> None:
     session.add(account)
     session.commit()
     cancel_pending(session, account.id)
-    logger.warning("Account blocked after too many wrong one-time codes", account_id=account.id,
-                   provider=account.provider_name, subject=account.subject, username=account.username)
+    audit("Account blocked after too many wrong one-time codes", account_id=account.id,
+          provider=account.provider_name, subject=account.subject, username=account.username)
 
 
 def check_verification_code(session: Session, enrollment: Enrollment, step_id: str, code: str) -> None:
@@ -539,6 +540,6 @@ async def complete_self_service(session: Session, enrollment: Enrollment, bluepr
     invitation, _ = await create_invitation(
         session, blueprint, blueprint.not_after, cn, sans, invitation_validity=SELF_SERVICE_VALIDITY,
         before_adding=before_adding, status=InvitationStatus.OPENED, account_id=account_id, self_service=True)
-    logger.info("Certificate requested without an invitation", blueprint=blueprint_name, account_id=account_id,
-                names=invitation_names(cn, sans))
+    audit("Certificate requested without an invitation", blueprint=blueprint_name, account_id=account_id,
+          names=invitation_names(cn, sans))
     return invitation

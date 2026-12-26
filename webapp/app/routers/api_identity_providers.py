@@ -8,6 +8,7 @@ from sqlmodel import Session, select
 
 from ..dbmodels.tinypki import Account, EnrollmentKind, IdentityProvider, InvitationStatus, ProviderKind, TinyInvitation
 from ..dependencies import get_session
+from ..internal.audit import audit
 from ..internal.account_revocation import REVOCATION_ERRORS, revoke_account_certificates, split_by_panel_access
 from ..internal.api_examples import errors, examples
 from ..internal.enrollment import (begin_sign_in, find_enrollment, finish_sign_in, get_enrollment, self_service_blueprints,
@@ -19,7 +20,6 @@ from ..internal.gateway import check_not_in_groups, forget_decisions
 from ..internal.invitation_logic import delete_invitation
 from ..internal.self_service import cancel_pending
 from ..internal.validators import NonEmptyStr
-from ..middleware import app_logger
 
 router = APIRouter()
 
@@ -150,7 +150,7 @@ def _save(session: Session, provider: IdentityProvider, body: ProviderUpdateRequ
     session.add(provider)
     session.commit()
     session.refresh(provider)
-    app_logger.info("Identity provider saved", name=provider.name, by=request.state.auth_client_cert["identity"])
+    audit("Identity provider saved", name=provider.name, by=request.state.auth_client_cert["identity"])
     return provider
 
 
@@ -263,8 +263,8 @@ async def route_api_delete_identity_provider(
 
     session.delete(provider)
     session.commit()
-    app_logger.info("Identity provider deleted", name=name, blueprints=blueprint_names, deleted_invitations=invitations,
-                    revoked_certificates=revoked, by=request.state.auth_client_cert["identity"])
+    audit("Identity provider deleted", name=name, blueprints=blueprint_names, deleted_invitations=invitations,
+          revoked_certificates=revoked, by=request.state.auth_client_cert["identity"])
 
 
 class TestStartResponse(BaseModel):
