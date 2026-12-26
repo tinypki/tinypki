@@ -4,8 +4,9 @@ of its own, which nobody gets a word out of without a certificate of the CA, wha
 the panel have other ones, whose configuration never changes.
 
 TinyPKI writes it to TINYPKI_GATEWAY_DIR, next to Step CA's certificates, and Caddy imports it and reloads it when it
-changes (see compose.yml). Everything that comes from an administrator is validated so strictly that it can't be anything
-but a value in this file. Every request first goes to TinyPKI, through the DMZ; if it doesn't answer, nobody gets through.
+changes (see compose.yml). What it does for each service is in service.caddy.j2. Everything that comes from an administrator
+is validated so strictly that it can't be anything but a value in this file, and checked again when it's written. Every
+request first goes to TinyPKI, through the DMZ; if it doesn't answer, nobody gets through.
 
 The certificates for the services' hostnames are from the public CA that Caddy is configured with, or there is a wildcard one
 for all of them. Without a public CA, TinyPKI issues them itself (server_cert.py).
@@ -17,12 +18,14 @@ import ipaddress
 import os
 import re
 from contextlib import suppress
+from pathlib import Path
 from typing import Annotated, Optional
 from urllib.parse import urlsplit
 
 import structlog
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from pydantic import AfterValidator, StringConstraints
 from sqlmodel import Session, select
 
@@ -41,40 +44,8 @@ logger = structlog.stdlib.get_logger(LOG_NAME)
 FILE_NAME = "gateway.caddy"
 CHECK_SECONDS = 3600
 RETRY_SECONDS = 30
-# an open WebSocket isn't asked about any more, so it has to be opened again after this time
-STREAM_TIMEOUT = "1h"
 # the wildcard certificate and its key, in the reverse proxy's container (see compose.yml); TinyPKI can't read them
 WILDCARD_FILE = "/run/tinypki/wildcard/server.pem"
-
-# what a service is told about whoever uses it, and only by the reverse proxy
-IDENTITY_HEADERS = ("Remote-User", "Remote-Name", "Remote-Email", "Remote-Groups")
-
-# What only a reverse proxy tells a service, so none of it may come from the client. Services may trust some of these because they
-# are behind a proxy. Caddy itself replaces only X-Forwarded-For, -Host and -Proto, and removes names with "_", which some programs
-# can't tell from "-". "*" stands for any ending, so "Remote*" also covers "Remote.User".
-CLIENT_HEADERS = (
-    # who the user is: ours, and those of other proxies
-    "Remote*", "X-Remote*", "Http-Remote*", "X-TinyPKI*", "X-WebAuth*", "X-Auth-Request*", "X-Auth-User*", "X-Authentik*", "X-User*",
-    "X-Email*", "X-Goog-Authenticated-User*", "Cf-Access-*", "Tailscale-*",
-    # the client's certificate
-    "Client-Cert*", "X-Client-Cert*", "X-SSL*", "SSL-Client*", "X-ARR-ClientCert",
-    # the address the request came from
-    "Forwarded", "X-Forwarded*", "X-Real-IP", "X-Client-IP", "Client-IP", "X-Cluster-Client-IP", "True-Client-IP", "CF-Connecting-IP*",
-    # the original address of the page, which some frameworks use instead of the one in the request
-    "X-Original*", "X-Rewrite-URL", "X-Scheme", "X-Url-Scheme", "Front-End-Https",
-    # CGI programs would take it for the setting HTTP_PROXY ("httpoxy")
-    "Proxy",
-)
-
-# A browser sends the client certificate with requests that other websites make, too, and SameSite cookies don't matter to a
-# service that relies on the certificate. Any page that somebody with access opens could act as them. The browser says where a
-# request comes from in Sec-Fetch-Site, and older ones only in Origin, which is "null" for some forms of the service itself.
-# Programs send neither. WebSocket over HTTP/2 has the method CONNECT
-FOREIGN_REQUESTS = """
-		@foreign expression `(!({method} in ["GET", "HEAD", "OPTIONS"]) || {header.Upgrade} == "websocket") &&
-			({header.Sec-Fetch-Site} != "" ? !({header.Sec-Fetch-Site} in ["same-origin", "none"]) :
-			{header.Origin} != "" && {header.Origin} != "https://" + {hostport})`
-		respond @foreign "This request comes from another website, so it was refused." 403"""
 
 _LABEL = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
 _HOSTNAME = re.compile(rf"{_LABEL}(\.{_LABEL})+")
@@ -130,6 +101,17 @@ def _check_host(host: str) -> None:
         raise ValueError(f"\"{host}\" is a part of TinyPKI, which must not be published")
 
 
+def _check_address(upstream: str) -> None:
+    """
+    What Caddy refuses, together with the configuration of all other services. It takes the port for a mistake in the scheme;
+    urlsplit() refuses an IPv4 address in brackets.
+    """
+    address = urlsplit(upstream)
+
+    if (address.scheme, address.port) in (("http", 443), ("https", 80)):
+        raise ValueError("port 443 is for https:// and port 80 for http://")
+
+
 def _upstream(value: str) -> str:
     match = re.fullmatch(r"(https?)://(\[[0-9a-f:.]+]|[^/:\[\]]+)(:(\d{1,5}))?/?", value.lower())
 
@@ -142,13 +124,15 @@ def _upstream(value: str) -> str:
     if port and not 0 < int(port) < 65536:
         raise ValueError("incorrect port")
 
-    return f"{scheme}://{host}" + (f":{int(port)}" if port else "")
+    upstream = f"{scheme}://{host}" + (f":{int(port)}" if port else "")
+    _check_address(upstream)
+    return upstream
 
 
 def _host_header(value: str) -> str:
     host, _, port = value.lower().partition(":")
 
-    if not _UPSTREAM_HOST.fullmatch(host) or not re.fullmatch(r"\d{0,5}", port):
+    if not _UPSTREAM_HOST.fullmatch(host) or not re.fullmatch(r"[0-9]{0,5}", port):
         raise ValueError("expected a hostname, optionally with a port")
 
     return host + (f":{port}" if port else "")
@@ -176,77 +160,54 @@ def certificate_file(hostname: str) -> str:
     return f"service-{hashlib.sha256(hostname.encode('ascii')).hexdigest()[:16]}.pem"
 
 
-def _transport(service: Service) -> str:
-    if not service.upstream.startswith("https://") or not service.upstream_ca:
-        return ""
+def _value(value: object) -> str:
+    """
+    Everything that service.caddy.j2 inserts goes through here. Caddy splits its configuration at any whitespace of Unicode, and
+    quotes, braces, "#", "\\", "@", "," and "<" can mean something else than themselves, so none of them may be in a value,
+    wherever it comes from. Nothing is escaped: there is no way that works in every place.
+    """
+    if not isinstance(value, str):
+        # says which one it is if the template has a value that nobody gave it
+        raise TypeError(f"expected text, got {value!s} ({type(value).__name__})")
+    if not re.fullmatch(r"[A-Za-z0-9._:/\[\]+=-]+", value):
+        raise ValueError(f"{value!r} can't be written to the reverse proxy's configuration")
 
-    trusted = " ".join(base64.b64encode(c.public_bytes(Encoding.DER)).decode("ascii")
-                       for c in x509.load_pem_x509_certificates(service.upstream_ca.encode("ascii")))
-
-    return f"""
-			transport http {{
-				tls_trust_pool inline {{
-					trust_der {trusted}
-				}}
-			}}"""
+    return value
 
 
-# Who did what in the service, one line for each request, refused ones too. Caddy adds the certificate's serial number and common name
-# itself. Not what comes with the request: headers and the query contain passwords, tokens and what people look for
-ACCESS_LOG = """
-	log {
-		format filter {
-			request>headers delete
-			request>uri regexp "[?].*" ""
-			resp_headers delete
-			user_id delete
-		}
-	}"""
-LOGGED_NAMES = """
-		log_append client_fingerprint {http.request.tls.client.fingerprint}
-		log_append client_emails {http.request.tls.client.san.emails}
-		log_append client_dns_names {http.request.tls.client.san.dns_names}"""
+_TEMPLATE = Environment(
+    loader=FileSystemLoader(Path(__file__).parent), undefined=StrictUndefined, finalize=_value,
+    trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True,
+).get_template("service.caddy.j2")
+
+
+def _certificate_path(hostname: str, directory: str) -> Optional[str]:
+    """Of the certificate with its key, in one file. None: Caddy gets one from the public CA."""
+    if is_issued_here(hostname):
+        return os.path.join(directory, certificate_file(hostname))
+
+    return WILDCARD_FILE if WILDCARD_DOMAIN else None
+
+
+def _base64_der(pem: str) -> list[str]:
+    return [base64.b64encode(c.public_bytes(Encoding.DER)).decode("ascii")
+            for c in x509.load_pem_x509_certificates(pem.encode("ascii"))]
 
 
 def render_service(service: Service, directory: str) -> str:
-    host = service.hostname
-    pem = os.path.join(directory, certificate_file(host)) if is_issued_here(host) else WILDCARD_FILE if WILDCARD_DOMAIN else None
-    files = f" {pem} {pem}" if pem else ""
-    # otherwise the service's own header, if it sends one, stays as it is
-    hsts = '\n\theader >Strict-Transport-Security "max-age=31536000"' if SERVICES_HSTS else ""
-    foreign = "" if service.foreign_requests else FOREIGN_REQUESTS
-    removed = "\n".join(f"\t\trequest_header -{name}" for name in CLIENT_HEADERS)
+    # again, for services from before this was checked
+    _check_address(service.upstream)
 
-    return f"""\
-{host} {{
-	tls{files} {{
-		import certificate_required
-	}}{hsts}{ACCESS_LOG}
-	route {{{LOGGED_NAMES}
-		# "Connection: Remote-User" would make reverse_proxy remove that header, after TinyPKI has said who it is. Only
-		# WebSocket may turn a connection into another one, of which later requests wouldn't be checked
-		@websocket header_regexp Upgrade (?i)^websocket$
-		@other not header_regexp Upgrade (?i)^websocket$
-		request_header @other -Upgrade
-		request_header @other -Connection
-		request_header @websocket Upgrade websocket
-		request_header @websocket Connection Upgrade{foreign}
-{removed}
-		forward_auth dmz:8080 {{
-			uri {GATEWAY_PATH}?hostname={host}
-			header_up X-TinyPKI-Proxy "{{$PROXY_AUTH_TOKEN}} {{tls_client_certificate_der_base64}}"
-			header_up -Connection
-			header_up -Upgrade
-			copy_headers {" ".join(IDENTITY_HEADERS)}
-		}}
-		reverse_proxy {service.upstream} {{
-			header_up Host {service.upstream_host or "{hostport}"}
-			stream_timeout {STREAM_TIMEOUT}
-			stream_close_delay 5m{_transport(service)}
-		}}
-	}}
-}}
-"""
+    return _TEMPLATE.render(
+        hostname=service.hostname,
+        certificate=_certificate_path(service.hostname, directory),
+        hsts=SERVICES_HSTS,
+        foreign_requests=service.foreign_requests,
+        gateway_path=GATEWAY_PATH,
+        upstream=service.upstream,
+        upstream_host=service.upstream_host,
+        upstream_ca=_base64_der(service.upstream_ca) if service.upstream_ca and service.upstream.startswith("https://") else [],
+    )
 
 
 def _write(directory: str, content: str) -> bool:
@@ -287,6 +248,31 @@ _lock = asyncio.Lock()
 problems: dict[str, str] = {}
 
 
+class _NotPublished(Exception):
+    """Why a service is left out, for administrators."""
+
+
+async def _prepare(service: Service, directory: str) -> str:
+    """The service's part of the configuration, after issuing the certificate it needs."""
+    if not _fits_wildcard(service.hostname):
+        raise _NotPublished(f"The wildcard certificate is only for names directly under {WILDCARD_DOMAIN}.")
+
+    try:
+        rendered = render_service(service, directory)
+    except Exception as e:  # noqa: a service mustn't stop the others from being published
+        raise _NotPublished(f"The reverse proxy can't use these settings: {e}") from e
+
+    try:
+        if is_issued_here(service.hostname):
+            await ensure_server_cert(directory, service.hostname, certificate_file(service.hostname))
+    except NoDefaultProvisioner as e:
+        raise _NotPublished("TinyPKI has no provisioner to issue the certificate for this hostname with.") from e
+    except Exception as e:  # noqa: as above
+        raise _NotPublished(f"Unable to issue the certificate for this hostname: {e}") from e
+
+    return rendered
+
+
 async def publish_services() -> None:
     """Write the configuration, after issuing the certificates it needs. Services without one are left out."""
     forget_decisions()
@@ -299,21 +285,15 @@ async def publish_services() -> None:
         found, published = {}, []
 
         for service in services:
-            if not _fits_wildcard(service.hostname):
-                found[service.hostname] = f"The wildcard certificate is only for names directly under {WILDCARD_DOMAIN}."
-                continue
-
             try:
-                if is_issued_here(service.hostname):
-                    await ensure_server_cert(TINYPKI_GATEWAY_DIR, service.hostname, certificate_file(service.hostname))
+                published.append(await _prepare(service, TINYPKI_GATEWAY_DIR))
+            except _NotPublished as e:
+                found[service.hostname] = reason = str(e)
 
-                published.append(render_service(service, TINYPKI_GATEWAY_DIR))
-            except NoDefaultProvisioner:
-                found[service.hostname] = "TinyPKI has no provisioner to issue the certificate for this hostname with."
-            except Exception as e:  # noqa: a service mustn't stop the others from being published
-                logger.warning("Unable to publish a service, retrying", service=service.name,
-                               error=f"{e.__class__.__name__}: {e}")
-                found[service.hostname] = f"Unable to issue the certificate for this hostname: {e}"
+                # it's retried all the time
+                if problems.get(service.hostname) != reason:
+                    logger.warning("Unable to publish a service, retrying", service=service.name, reason=reason,
+                                   error=repr(e.__cause__) if e.__cause__ else None)
 
         problems.clear()
         problems.update(found)

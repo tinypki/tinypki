@@ -1,0 +1,123 @@
+{#
+  What the gateway's Caddy does for one published service. Written by gateway_config.py, which joins them into one file.
+
+  Everything between double braces is a value from TinyPKI. gateway_config.py refuses a value with whitespace, quotes or braces, so
+  it can't be anything else than a part of the word it stands in. Braces with one word are Caddy's own placeholders; {$...} is an
+  environment variable of the gateway. Comments like this one aren't written to the file, those with # are.
+
+  A line with nothing but a tag disappears. After a tag at the end of a line with something else, the line break disappears, too,
+  unless the tag ends with +%}
+#}
+{{ hostname }} {
+	tls{% if certificate %} {{ certificate }} {{ certificate }}{% endif %} {
+		import certificate_required
+	}
+	{% if hsts %}
+	{# otherwise the service's own header, if it sends one, stays as it is #}
+	header >Strict-Transport-Security "max-age=31536000"
+	{% endif %}
+	{#
+	  Who did what in the service, one line for each request, refused ones too. Caddy adds the certificate's serial number and common
+	  name itself. Not what comes with the request: headers and the query contain passwords, tokens and what people look for
+	#}
+	log {
+		format filter {
+			request>headers delete
+			request>uri regexp "[?].*" ""
+			resp_headers delete
+			user_id delete
+		}
+	}
+	route {
+		log_append client_fingerprint {http.request.tls.client.fingerprint}
+		log_append client_emails {http.request.tls.client.san.emails}
+		log_append client_dns_names {http.request.tls.client.san.dns_names}
+		# "Connection: Remote-User" would make reverse_proxy remove that header, after TinyPKI has said who it is. Only
+		# WebSocket may turn a connection into another one, of which later requests wouldn't be checked
+		@websocket header_regexp Upgrade (?i)^websocket$
+		@other not header_regexp Upgrade (?i)^websocket$
+		request_header @other -Upgrade
+		request_header @other -Connection
+		request_header @websocket Upgrade websocket
+		request_header @websocket Connection Upgrade
+		{% if not foreign_requests %}
+		{#
+		  A browser sends the client certificate with requests that other websites make, too, and SameSite cookies don't matter to a
+		  service that relies on the certificate. Any page that somebody with access opens could act as them. The browser says where a
+		  request comes from in Sec-Fetch-Site, and older ones only in Origin, which is "null" for some forms of the service itself.
+		  Programs send neither. WebSocket over HTTP/2 has the method CONNECT
+		#}
+		@foreign expression `(!({method} in ["GET", "HEAD", "OPTIONS"]) || {header.Upgrade} == "websocket") &&
+			({header.Sec-Fetch-Site} != "" ? !({header.Sec-Fetch-Site} in ["same-origin", "none"]) :
+			{header.Origin} != "" && {header.Origin} != "https://" + {hostport})`
+		respond @foreign "This request comes from another website, so it was refused." 403
+		{% endif %}
+		{#
+		  What only a reverse proxy tells a service, so none of it may come from the client. Services may trust some of these because
+		  they are behind a proxy. Caddy itself replaces only X-Forwarded-For, -Host and -Proto, and removes names with "_", which some
+		  programs can't tell from "-". "*" stands for any ending, so "Remote*" also covers "Remote.User".
+		#}
+		{# who the user is: ours, and those of other proxies #}
+		request_header -Remote*
+		request_header -X-Remote*
+		request_header -Http-Remote*
+		request_header -X-TinyPKI*
+		request_header -X-WebAuth*
+		request_header -X-Auth-Request*
+		request_header -X-Auth-User*
+		request_header -X-Authentik*
+		request_header -X-User*
+		request_header -X-Email*
+		request_header -X-Goog-Authenticated-User*
+		request_header -Cf-Access-*
+		request_header -Tailscale-*
+		{# the client's certificate #}
+		request_header -Client-Cert*
+		request_header -X-Client-Cert*
+		request_header -X-SSL*
+		request_header -SSL-Client*
+		request_header -X-ARR-ClientCert
+		{# the address the request came from #}
+		request_header -Forwarded
+		request_header -X-Forwarded*
+		request_header -X-Real-IP
+		request_header -X-Client-IP
+		request_header -Client-IP
+		request_header -X-Cluster-Client-IP
+		request_header -True-Client-IP
+		request_header -CF-Connecting-IP*
+		{# the original address of the page, which some frameworks use instead of the one in the request #}
+		request_header -X-Original*
+		request_header -X-Rewrite-URL
+		request_header -X-Scheme
+		request_header -X-Url-Scheme
+		request_header -Front-End-Https
+		{# CGI programs would take it for the setting HTTP_PROXY ("httpoxy") #}
+		request_header -Proxy
+		forward_auth dmz:8080 {
+			uri {{ gateway_path }}?hostname={{ hostname }}
+			header_up X-TinyPKI-Proxy "{$PROXY_AUTH_TOKEN} {tls_client_certificate_der_base64}"
+			header_up -Connection
+			header_up -Upgrade
+			{# what a service is told about whoever uses it, and only by the reverse proxy #}
+			copy_headers Remote-User Remote-Name Remote-Email Remote-Groups
+		}
+		reverse_proxy {{ upstream }} {
+			{% if upstream_host %}
+			header_up Host {{ upstream_host }}
+			{% else %}
+			header_up Host {hostport}
+			{% endif %}
+			{# an open WebSocket isn't asked about any more, so it has to be opened again after this time #}
+			stream_timeout 1h
+			stream_close_delay 5m
+			{% if upstream_ca %}
+			transport http {
+				tls_trust_pool inline {
+					trust_der{% for ca in upstream_ca %} {{ ca }}{% endfor +%}
+				}
+			}
+			{% endif %}
+		}
+	}
+}

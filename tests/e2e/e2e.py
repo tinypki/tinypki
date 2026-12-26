@@ -2131,6 +2131,8 @@ asyncio.run(main())
                           {"upstream": "http://[::ffff:127.0.0.1]"}, {"upstream": "http://0.0.0.0"}, {"upstream": "http://169.254.169.254"},
                           {"upstream": "http://10.0.0.1/path"}, {"upstream": "http://u@10.0.0.1"}, {"upstream": "unix//run/x.sock"},
                           {"upstream": "http://a {env.X}"}, {"upstream": "http://10.0.0.1:99999"}, {"upstream_host": "a b"},
+                          # Caddy would refuse these, and all other services with them
+                          {"upstream": "http://10.0.0.1:443"}, {"upstream": "https://10.0.0.1:80"}, {"upstream": "http://[10.0.0.1]"},
                           {"upstream_host": "{env.PROXY_AUTH_TOKEN}"}, {"upstream_ca": "x"}, {"upstream_ca": tls["upstream_ca"]},
                           {"collaborators": ["*@e2e.test"]}, {"provisioners": []}, {"unknown": 1}):
                 admin("POST", "services", 422, name="x", **{**plain, **wrong})
@@ -2376,6 +2378,22 @@ asyncio.run(main())
                     "-keyout", os.path.join(workdir, "other.key"), "-out", os.path.join(workdir, "other.pem"))
             admin("PUT", "services/Wiki", **{**tls, "upstream_ca": open(os.path.join(workdir, "other.pem")).read()}, groups=["staff"])
             wait_until(lambda: status_of(janusz, tls_service) == 502, "an unknown CA to be refused", timeout=60)
+
+            # settings that Caddy would refuse, from before they were checked: only this service isn't published
+            for upstream in ("http://10.0.0.1:443", "http://a {\n}"):
+                dc("exec", "-T", "db", "psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "tinypki", "-c",
+                   f"UPDATE service SET upstream = '{upstream}' WHERE name = 'Wiki'")
+                allow(groups=["staff"], foreign_requests=False)
+                wait_until(lambda: service.request("POST", "/", cert=janusz, headers={"Origin": "https://evil.test"})[0] == 403,
+                           "the other service to change", timeout=60)
+                found = {s["name"]: s["problem"] for s in admin("GET", "services")["services"]}
+                check("can't use these settings" in (found.pop("Wiki") or "") and not any(found.values()), str(found))
+                allow(groups=["staff"], foreign_requests=True)
+                wait_until(lambda: service.request("POST", "/", cert=janusz, headers={"Origin": "https://evil.test"})[0] == 200,
+                           "the other service to change back", timeout=60)
+
+            admin("PUT", "services/Wiki", **{**tls, "upstream_ca": open(os.path.join(workdir, "other.pem")).read()}, groups=["staff"])
+            wait_until(lambda: status_of(janusz, tls_service) == 502, "the service to be published again", timeout=60)
 
             # one service's connection isn't good for another one's hostname, whoever it belongs to
             check(tls_service.request("GET", "/", cert=janusz, headers={"Host": SERVICE_HOST})[0] == 421, "Host of another service")
