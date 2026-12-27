@@ -23,8 +23,8 @@ from datetime import datetime, timedelta, timezone
 
 from common import (ADMIN_HOST, ADMIN_PORT, BUNDLE_PROJECT, Certificate, FLOOD, HOST, HTTPS_PORT, HTTP_PORT, Http, ROOT,
                     SERVICES_PORT, STEPCA_PORT, Scenario, TinyPKI, check, check_gateway, check_server_key, invitation_code,
-                    log, new_csr, no_answer, openssl, redeem_client_side, redirected, run, serial_of, server_serial, step,
-                    wait_until)
+                    log, new_csr, no_answer, openssl, redeem_client_side, redirected, run, serial_of, server_serial,
+                    shows_certificate, step, wait_until)
 
 ISSUE_WITH_DEVICES = ("umask 077; printf %s \"$1\" > /tmp/e2e-pw; step ca certificate x.lan /tmp/x.crt /tmp/x.key --force "
                       "--provisioner devices --provisioner-password-file /tmp/e2e-pw --not-after 1h "
@@ -94,7 +94,7 @@ class Bundle(Scenario):
         self.https.cafile = self.portal.cafile = self.root
         self.https.request("GET", "/public/healthz")  # Caddy's certificate now verified against the root
         check_server_key(HTTPS_PORT, HOST)
-        self.panel.request("GET", "/")
+        check(shows_certificate(self.panel), "the panel's certificate")
         check_server_key(ADMIN_PORT, ADMIN_HOST)
         check(f"panel at {self.panel.base}" in boot, boot[-2000:])
 
@@ -115,7 +115,7 @@ class Bundle(Scenario):
         check(f"URI:http://{HOST}/public/api/crl" in crl_dp, f"unexpected CRL DP: {crl_dp}")
         admins = self.https.json("GET", "/api/admins", cert=self.adm)["admins"]
         check([a["identity"] for a in admins] == ["tinyadmin"], f"admins: {admins}")
-        check(self.https.request("GET", "/api/admins")[0] == 401, "no certificate must be rejected")
+        check(no_answer(self.panel, "/api/admins"), "no certificate must be rejected")
         status, _, _ = self.https.request("POST", "/public/api/redeem/init", body={"redeem_code": self.admin_code})
         check(status == 403, f"reused invitation code must be rejected, got {status}")
 
@@ -139,7 +139,7 @@ class Bundle(Scenario):
             check(self.panel.request("GET", asset, cert=self.adm)[0] == 200, f"{asset} must be served")
         for site, path in ((self.portal, "/"), (self.portal, "/public/healthz"), (self.panel, "/"), (self.panel, "/public/docs")):
             # it would keep users from downloading the root, unless it's turned on
-            check("Strict-Transport-Security" not in site.request("GET", path)[2], f"{path}: HSTS by default")
+            check("Strict-Transport-Security" not in site.request("GET", path, cert=self.adm)[2], f"{path}: HSTS by default")
 
     @step("the portal's files are compressed when the image is built")
     def compressed_files(self) -> None:
@@ -206,12 +206,12 @@ class Bundle(Scenario):
             status, content, _ = self.portal.request("GET", path, cert=self.adm)
             check(status in (400, 403, 404) or b'<div id="root">' in content, f"extranet, {path}: {status} {content[:200]!r}")
         check(self.portal.json("GET", "/api/me", cert=self.adm)["panel_url"] == self.panel.base, "the panel's address for an administrator")
-        # and at the panel's address only a page for those without a certificate
+        # and at the panel's address nothing for those without a certificate
         for path in ("/", "/api/me", "/api/admins", "/openapi.json", "/public/docs", "/public/healthz", "/public/api/roots.pem",
                      "/access", self.scripts[self.panel]):
-            status, content, _ = self.panel.request("GET", path)
-            check(status == 401 and f"{self.https.base}/access".encode() in content and b"<script" not in content,
-                  f"panel without a certificate, {path}: {status} {content[:200]!r}")
+            check(no_answer(self.panel, path), f"panel without a certificate, {path}")
+        for name in (HOST, "anything.test"):
+            check(no_answer(self.panel, hostname=name), f"{name} at the panel's port")
 
     @step("the DMZ is the only way from the extranet to the webapp")
     def dmz_is_the_only_way(self) -> None:
@@ -221,7 +221,7 @@ class Bundle(Scenario):
         proxies = ("caddy-portal", "gateway", "caddy-http")
         networks = json.loads(run(["docker", "inspect", self.dc("ps", "-q", "webapp").stdout.strip()]).stdout)[0]["NetworkSettings"]["Networks"]
         # the webapp also by its addresses
-        targets = [("dmz", 8080), ("webapp", 8080), ("frontend", 8080), ("ca", 9000), ("db", 5432), ("caddy-admin", 443), ("acme", 8080),
+        targets = [("dmz", 8080), ("webapp", 8080), ("frontend", 8080), ("ca", 9000), ("db", 5432), ("caddy-admin", 443),
                    *((n["IPAddress"], 8080) for n in networks.values())]
         attempts = [(proxy, *target) for proxy in proxies for target in targets]
         # at the same time: each one that fails takes seconds
@@ -231,29 +231,35 @@ class Bundle(Scenario):
 
         # nor does the intranet's side reach more than it needs
         attempts = [(name, *target) for name in ("caddy-admin", "frontend")
-                    for target in (("webapp", 8080), ("frontend", 8080), ("acme", 8080), ("ca", 9000), ("db", 5432), ("dmz", 8080))]
+                    for target in (("webapp", 8080), ("frontend", 8080), ("ca", 9000), ("db", 5432), ("dmz", 8080))]
         with ThreadPoolExecutor(len(attempts)) as pool:
             reached = [a for a, ok in zip(attempts, pool.map(lambda a: reaches(*a), attempts)) if ok]
-        check(reached == [("caddy-admin", "webapp", 8080), ("caddy-admin", "frontend", 8080), ("caddy-admin", "acme", 8080),
-                          ("frontend", "webapp", 8080), ("frontend", "frontend", 8080), ("frontend", "acme", 8080)], f"connections of the panel: {reached}")
+        check(reached == [("caddy-admin", "webapp", 8080), ("caddy-admin", "frontend", 8080),
+                          ("frontend", "webapp", 8080), ("frontend", "frontend", 8080)], f"connections of the panel: {reached}")
 
+    @step("privileges of the containers")
+    def privileges(self) -> None:
         for container in json.loads(run(["docker", "inspect", *self.dc("ps", "-a", "-q").stdout.split()]).stdout):
             name, host = container["Config"]["Labels"]["com.docker.compose.service"], container["HostConfig"]
             check(host["CapDrop"] == ["ALL"] and "no-new-privileges:true" in host["SecurityOpt"], f"privileges of {name}: {host}")
             # the reverse proxies have users of their own, and need no capabilities
             if name in PROXY_USERS:
                 check(container["Config"]["User"] == PROXY_USERS[name] and not host["CapAdd"], f"user of {name}: {container['Config']['User']}")
-                status = self.dc("exec", "-T", name, "cat", "/proc/1/status").stdout
-                check(f"Uid:\t{PROXY_USERS[name].partition(':')[0]}\t" in status and "CapEff:\t0000000000000000" in status
-                      and "Name:\tcaddy" in status, f"the process of {name}: {status}")
-            check(host["ReadonlyRootfs"] == (name in ("secrets", "ca", "bootstrap", "webapp", "frontend", "dmz", "acme")), f"{name}: read-only")
+                # the program that starts Caddy, and Caddy
+                for process in ("1", "$(pidof caddy)"):
+                    status = self.dc("exec", "-T", name, "sh", "-c", f"cat /proc/{process}/status").stdout
+                    check(f"Uid:\t{PROXY_USERS[name].partition(':')[0]}\t" in status and "CapEff:\t0000000000000000" in status,
+                          f"process {process} of {name}: {status}")
+            check(host["ReadonlyRootfs"] == (name in ("secrets", "ca", "bootstrap", "webapp", "frontend", "dmz", *PROXY_USERS)), f"{name}: read-only")
 
-        for proxy, other in zip(proxies, ("gateway", "portal")):
+        for proxy, other in (("caddy-portal", "gateway"), ("gateway", "portal")):
             files = self.dc("exec", "-T", proxy, "find", "/run/tinypki", "/run/secrets").stdout
             check("admin" not in files and f"tinypki/{other}" not in files and files.count("token") == 1, f"files of {proxy}: {files}")
             check(("server.pem" in files) == (proxy == "caddy-portal"), f"the portal's key: {files}")
         check("No such file" in self.dc("exec", "-T", "caddy-http", "ls", "/run/tinypki", "/run/secrets", check_rc=False).stderr, "no secrets")
 
+    @step("the DMZ knows the public endpoints, and refuses the rest")
+    def endpoints_of_the_dmz(self) -> None:
         # the same endpoints, parameters and fields in both, apart from what the DMZ leaves out on purpose
         described = json.loads(self.dc("exec", "-T", "dmz", "/dmz", "endpoints").stdout)
         spec = self.panel.json("GET", "/openapi.json", cert=self.adm)
@@ -529,7 +535,7 @@ class Bundle(Scenario):
     def step_ca_provisioners(self) -> None:
         status = self.ca("GET")
         check(status["managed"] and not status["ssh_enabled"], f"Step CA: {status}")
-        check(self.https.request("GET", "/api/step-ca")[0] == 401, "no certificate must be rejected")
+        check(no_answer(self.panel, "/api/step-ca"), "no certificate must be rejected")
 
         acme = {"challenges": ["DNS_01"], "caa_identities": ["ca.lan"], "website": "https://ca.lan"}
         path = "/provisioners/My%20ACME%20%401"

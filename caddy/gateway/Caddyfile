@@ -1,0 +1,53 @@
+# Where the certificates are from, one of these three (see start/certificates.go). Unless Caddy itself obtains them, its automation
+# is off altogether
+(certificates-private) {
+	auto_https off
+}
+(certificates-dns-01) {
+	auto_https off
+}
+(certificates-http-01) {
+	# port 80 is caddy-http's: listen there only while the CA checks a hostname, and don't redirect
+	cert_issuer acme {$ACME_DIRECTORY} {
+		disable_tlsalpn_challenge
+		{$ACME_EMAIL_OPTION}
+	}
+	auto_https disable_redirects
+}
+
+{
+	import certificates-{$CERTIFICATES}
+	key_type p384
+	# not on a port, which a service published in the panel could lead to
+	admin unix//run/caddy/admin.sock
+	# otherwise this proxy's token would be in the log whenever a client interrupts a request
+	log {
+		format filter {
+			request>headers>X-Tinypki-Proxy delete
+		}
+	}
+	servers {
+		protocols h1 h2
+	}
+}
+
+(certificate_required) {
+	client_auth {
+		mode require_and_verify
+		trust_pool file {
+			pem_file /run/tinypki/gateway/roots.pem /run/tinypki/gateway/intermediates.pem
+		}
+	}
+}
+
+# Every other hostname, and connections without one. With a wildcard certificate, names under its domain look the same as
+# the services. Otherwise there is no certificate for them, so somebody who guesses a service's name can tell that it exists
+https:// {
+	tls {
+		import certificate_required
+	}
+	abort
+}
+
+# services published in the panel, written by TinyPKI (webapp: internal/gateway_config.py)
+import {$CADDY_SERVICES}

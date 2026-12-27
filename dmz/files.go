@@ -106,8 +106,8 @@ func (f *files) serve(w http.ResponseWriter, r *http.Request, name string) bool 
 		cache = "public, max-age=86400"
 	}
 	if !exists {
-		// the API of the panel and of Step CA, files that are gone; every other address is a page's
-		for _, prefix := range []string{"/api", "/public", "/openapi.json", "/internal", "/acme", "/assets", "/vendor"} {
+		// the API of the panel, files that are gone; every other address is a page's
+		for _, prefix := range []string{"/api", "/public", "/openapi.json", "/internal", "/assets", "/vendor"} {
 			if name == prefix || strings.HasPrefix(name, prefix+"/") {
 				return false
 			}

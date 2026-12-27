@@ -1,0 +1,50 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		protocols h1
+	}
+}
+
+# one of these three is used
+(challenge-private) {
+}
+(challenge-dns-01) {
+}
+(challenge-http-01) {
+	# the reverse proxies listen on port 80 only while they wait for the CA
+	@portal {
+		host {$TINYPKI_HOSTNAME}
+		path_regexp ^/\.well-known/acme-challenge/[A-Za-z0-9_-]+$
+	}
+	handle @portal {
+		reverse_proxy caddy-portal:80
+	}
+	@services path_regexp ^/\.well-known/acme-challenge/[A-Za-z0-9_-]+$
+	handle @services {
+		reverse_proxy gateway:80
+	}
+}
+
+# Except for the CRL, the same answer for every hostname, whether there is such a service or not
+http:// {
+	import challenge-{$CERTIFICATES}
+	# signed by the CA, so nobody on the way can change it. Many programs don't download it over HTTPS
+	@crl {
+		method GET
+		host {$TINYPKI_HOSTNAME}
+		path_regexp ^/public/api/crl$
+	}
+	handle @crl {
+		reverse_proxy dmz:8080 {
+			header_up -X-TinyPKI-Proxy
+		}
+	}
+	handle {
+		redir https://{host}:{$TINYPKI_SERVICES_PORT}{uri}
+	}
+	handle_errors {
+		redir https://{host}:{$TINYPKI_SERVICES_PORT}{uri}
+	}
+}

@@ -46,6 +46,7 @@ certificate. This is the shortest way to a running instance:
 
 ```
 curl -O https://raw.githubusercontent.com/tinypki/tinypki/v5.0.0/compose.yml
+curl --create-dirs -o postgres/init.sql https://raw.githubusercontent.com/tinypki/tinypki/v5.0.0/postgres/init.sql
 echo "TINYPKI_VERSION=5.0.0" > .env
 echo "TINYPKI_HOSTNAME=pki.example.lan" >> .env
 echo "TINYPKI_CA_NAME=Example Ltd" >> .env
@@ -61,8 +62,7 @@ Collaborators get their certificates at `https://pki.example.lan:8443`; publishe
 [Panel and extranet](docs/setup-guide.md#panel-and-extranet) to open it from elsewhere.
 
 The last command prints the setup link and code for the first administrator. See the [Demo Guide](docs/demo-guide.md)
-for the details. Images are published to `ghcr.io/tinypki/tinypki`, `ghcr.io/tinypki/tinypki-frontend`,
-`ghcr.io/tinypki/tinypki-dmz` and `ghcr.io/tinypki/tinypki-ca`. `TINYPKI_VERSION` in `.env` chooses the
+for the details. The images are published to `ghcr.io/tinypki/`. `TINYPKI_VERSION` in `.env` chooses the
 release, which has to be the one that `compose.yml` is from; `edge` follows `master`. See [Updating](docs/setup-guide.md#updating);
 there is no way to update from versions 1 to 3.
 
@@ -82,4 +82,5 @@ More recent versions will most likely also work fine.
 * [Services](docs/services.md) - publishing internal websites for collaborators with a certificate;
 * [Feature Switches](docs/feature-switches.md) - turning features off for the whole installation, or always requiring a one-time code;
 * [Security Guide](docs/security-guidelines.md) - security-critical information;
+* [Audit Guide](docs/audit.md) - what faces the Internet, and which files to read to check it;
 * [Local Development](docs/local-development.md) - tips for setting up local development;

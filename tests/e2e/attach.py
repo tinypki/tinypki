@@ -109,7 +109,7 @@ class Attach(Scenario):
         check_server_key(ATTACH_HTTPS_PORT, ATTACH_HOST)
         self.adm = redeem_client_side(self.https, self.workdir, code, "attach-adm", "/CN=tinyadmin", "DNS:tinyadmin")
         check(self.https.request("GET", "/api/admins", cert=self.adm)[0] == 200, "attach: admin sign-in")
-        check(self.https.request("GET", "/api/admins")[0] == 401, "attach: no certificate")
+        check(no_answer(self.https.panel, "/api/admins"), "attach: no certificate")
         certs = self.https.json("GET", "/api/x509/certs?search=existing", cert=self.adm)["result"]["data"]
         check([c["subject_name"] for c in certs] == ["CN=existing.example"], f"existing certs: {certs}")
         key = self.https.json("GET", "/api/step-ca/provisioners/admin", cert=self.adm)["jwk"]

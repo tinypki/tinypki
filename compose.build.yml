@@ -15,11 +15,25 @@ services:
       target: dmz
       additional_contexts:
         dmz-source: dmz
-  acme:
-    build:
-      context: frontend
-      target: dmz
-      additional_contexts:
-        dmz-source: dmz
   ca:
     build: images/tinypki-ca
+  caddy-admin:
+    build:
+      context: caddy
+      target: admin
+  caddy-portal:
+    build:
+      context: caddy
+      target: portal
+  gateway:
+    build:
+      context: caddy
+      target: gateway
+  caddy-http:
+    build:
+      context: caddy
+      target: http
+  wildcard:
+    build:
+      context: caddy
+      target: wildcard

@@ -162,7 +162,7 @@ func TestNothingElseReachesTheWebapp(t *testing.T) {
 	h, got := setUp(t, jsonReply(200, "{}"))
 	for _, path := range []string{"/api/admins", "/api/me/", "/api/me/../admins", "/api%2Fme", "/api/m%65%2f", "//api/me", "/openapi.json",
 		"/public/docs", "/public/api/", "/public/api/../../api/admins", "/public/api/%2e%2e/admins", "/public/api/crl/", "/public/x",
-		"/internal/gateway/authorize", "/acme/x/directory", "/assets/missing.js", "/assets/../index.html", "/vendor/", "/..%2fetc/passwd"} {
+		"/internal/gateway/authorize", "/assets/missing.js", "/assets/../index.html", "/vendor/", "/..%2fetc/passwd"} {
 		if w := send(h, "GET", path, ""); w.Code != 404 {
 			t.Errorf("%s: %d", path, w.Code)
 		}

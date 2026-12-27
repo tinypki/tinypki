@@ -15,3 +15,23 @@ services:
       target: dmz
       additional_contexts:
         dmz-source: dmz
+  caddy-admin:
+    build:
+      context: caddy
+      target: admin
+  caddy-portal:
+    build:
+      context: caddy
+      target: portal
+  gateway:
+    build:
+      context: caddy
+      target: gateway
+  caddy-http:
+    build:
+      context: caddy
+      target: http
+  wildcard:
+    build:
+      context: caddy
+      target: wildcard

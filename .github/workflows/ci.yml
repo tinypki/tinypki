@@ -73,6 +73,22 @@ jobs:
             context: frontend
             target: dmz
             build-contexts: dmz-source=dmz
+          # the reverse proxies
+          - image: tinypki-caddy-admin
+            context: caddy
+            target: admin
+          - image: tinypki-caddy-portal
+            context: caddy
+            target: portal
+          - image: tinypki-gateway
+            context: caddy
+            target: gateway
+          - image: tinypki-caddy-http
+            context: caddy
+            target: http
+          - image: tinypki-wildcard
+            context: caddy
+            target: wildcard
           - image: tinypki-ca
             context: images/tinypki-ca
     steps:
@@ -136,9 +152,22 @@ jobs:
         continue-on-error: true
         env:
           IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}@${{ steps.build.outputs.digest }}
+          DOCS: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}/docs/setup-guide.md
         run: |
           {
             echo "### $IMAGE"
+            cat <<EOF
+          > **How to read this list.** TinyPKI is built on unmodified official releases: Python, Caddy and Smallstep's Step CA, with the
+          > Alpine Linux packages that come with them. What is listed here is normally present in those official images as well, and
+          > goes away when their maintainers release new ones.
+          >
+          > A scanner compares version numbers. An entry means that an affected version is *present*, not that the affected code can be
+          > reached, or exploited, in TinyPKI. It may be in a command that is never run, or in a feature that isn't used.
+          >
+          > We don't replace parts of upstream software with versions that its maintainers haven't tested and released.
+          > [The reasons, and examples]($DOCS#known-vulnerabilities-in-the-images)
+          EOF
+            echo
             echo '```'
             docker run --rm anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 \
               "registry:$IMAGE" --quiet --only-fixed --sort-by severity

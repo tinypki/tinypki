@@ -34,6 +34,8 @@ EXT_CA = "tinypki-e2e-ext-ca"
 ACCESS_PROJECT = "tinypki-e2e-access"
 ACCESS_HOST = "access.e2e.test"
 ACCESS_ADMIN_HOST = "panel.e2e.test"
+ACCESS_STEPCA_HOST = "ca.e2e.test"
+ACCESS_STEPCA_PORT = 19001
 ACCESS_HTTPS_PORT = 19447
 ACCESS_ADMIN_PORT = 19451
 ACCESS_HTTP_PORT = 19084
@@ -59,20 +61,20 @@ VERSION = os.environ.get("TINYPKI_VERSION", "5")
 Certificate = tuple[str, str]
 
 
-def pinned_image(name: str) -> str:
-    """The same image, with its digest, that compose.yml uses."""
-    return re.search(rf"image: ({name}:\S+@sha256:\w+)", open(os.path.join(ROOT, "compose.yml")).read()).group(1)
+def pinned_image(name: str, file: str) -> str:
+    """The same image, with its digest, that is used in this file of the repository."""
+    return re.search(rf"({name}:\S+@sha256:\w+)", open(os.path.join(ROOT, file)).read()).group(1)
 
 
-POSTGRES_IMAGE, CADDY_IMAGE = pinned_image("postgres"), pinned_image("caddy")
+POSTGRES_IMAGE, CADDY_IMAGE = pinned_image("postgres", "compose.yml"), pinned_image("caddy", "caddy/Dockerfile")
 # services behind Caddy: with a certificate from the "public" CA, and with ones that TinyPKI issues
 SERVICE_HOST = "grafana.e2e.test"
 SERVICE_TLS_HOST = "wiki.access.localhost"
 ATTACH_SERVICE_HOST = "service.e2e.test"
 
 # resolve the test hostnames to localhost without touching /etc/hosts
-TEST_HOSTS = (HOST, ADMIN_HOST, ATTACH_HOST, ACCESS_HOST, ACCESS_ADMIN_HOST, ACME_CLIENT_HOST, MOCK_HOST, SERVICE_HOST,
-              SERVICE_TLS_HOST, ATTACH_SERVICE_HOST, WILDCARD_HOST, WILDCARD_SERVICE_HOST)
+TEST_HOSTS = (HOST, ADMIN_HOST, ATTACH_HOST, ACCESS_HOST, ACCESS_ADMIN_HOST, ACCESS_STEPCA_HOST, ACME_CLIENT_HOST, MOCK_HOST,
+              SERVICE_HOST, SERVICE_TLS_HOST, ATTACH_SERVICE_HOST, WILDCARD_HOST, WILDCARD_SERVICE_HOST)
 _getaddrinfo = socket.getaddrinfo
 socket.getaddrinfo = lambda host, *a, **k: _getaddrinfo("127.0.0.1" if host in TEST_HOSTS else host, *a, **k)
 
@@ -187,7 +189,7 @@ class TinyPKI(Http):
 
     def site(self, path: str) -> Http:
         """The extranet as an object of its own: this one would send the request on to the panel again."""
-        for_panel = path.startswith(("/api/", "/acme", "/public/docs", "/openapi.json")) and path != "/api/me"
+        for_panel = path.startswith(("/api/", "/public/docs", "/openapi.json")) and path != "/api/me"
         return self.panel if for_panel else Http(self.base, self.cafile)
 
     def request(self, method: str, path: str, **kw):
@@ -196,8 +198,8 @@ class TinyPKI(Http):
     def wait_ready(self, what: str) -> None:
         """Both addresses: each has a reverse proxy of its own, which starts once it has a certificate."""
         wait_until(lambda: self.request("GET", "/public/healthz")[0] == 200, f"{what} (the portal)")
-        # refused without a certificate, but by TinyPKI
-        wait_until(lambda: self.panel.request("GET", "/")[0] == 401, f"{what} (the panel)")
+        # it says nothing without a certificate, but shows its own
+        wait_until(lambda: shows_certificate(self.panel), f"{what} (the panel)")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -205,8 +207,18 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def shows_certificate(http: Http) -> bool:
+    """Whether a reverse proxy is there, and has a certificate for its hostname: of the right CA, once that is known."""
+    host, port = http.base.removeprefix("https://").split(":")
+    ctx = ssl.create_default_context(cafile=http.cafile) if http.cafile else ssl._create_unverified_context()
+
+    with (socket.create_connection(("127.0.0.1", int(port)), timeout=10) as sock,
+          ctx.wrap_socket(sock, server_hostname=host) as tls):
+        return bool(tls.getpeercert(binary_form=True))
+
+
 def no_answer(http: Http, path: str = "/", hostname: str | None = None) -> bool:
-    """Whether the server refuses somebody without a certificate during the TLS handshake, and never gets to HTTP."""
+    """Whether the server closes the connection of somebody without a certificate, and sends nothing over HTTP."""
     host, port = http.base.removeprefix("https://").split(":")
     ctx = ssl._create_unverified_context()
 

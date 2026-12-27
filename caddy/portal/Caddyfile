@@ -1,0 +1,59 @@
+# Where the certificates are from, one of these three (see start/certificates.go). Unless Caddy itself obtains them, its automation
+# is off altogether
+(certificates-private) {
+	auto_https off
+}
+(certificates-dns-01) {
+	auto_https off
+}
+(certificates-http-01) {
+	# port 80 is caddy-http's: listen there only while the CA checks a hostname, and don't redirect
+	cert_issuer acme {$ACME_DIRECTORY} {
+		disable_tlsalpn_challenge
+		{$ACME_EMAIL_OPTION}
+	}
+	auto_https disable_redirects
+}
+
+(hsts-off) {
+}
+(hsts-on) {
+	header >Strict-Transport-Security "max-age=31536000"
+}
+
+{
+	import certificates-{$CERTIFICATES}
+	key_type p384
+	admin unix//run/caddy/admin.sock
+	# Otherwise, whenever a client interrupts a request or nothing answers it, the log would have this proxy's token, and what
+	# an identity provider sends the browser back with
+	log {
+		format filter {
+			request>headers>X-Tinypki-Proxy delete
+			request>uri query {
+				delete code
+				delete state
+			}
+		}
+	}
+	servers {
+		protocols h1 h2
+	}
+}
+
+# the portal; users without a certificate can use it too
+{$TINYPKI_HOSTNAME} {
+	import hsts-{$HSTS}
+	reverse_proxy dmz:8080 {
+		# this proxy's token and the verified client certificate, if there is one, in one header
+		header_up X-TinyPKI-Proxy "{$PROXY_AUTH_TOKEN} {tls_client_certificate_der_base64}"
+	}
+	tls {$CERTIFICATE_FILE} {$CERTIFICATE_FILE} {
+		client_auth {
+			mode verify_if_given
+			trust_pool file {
+				pem_file /run/tinypki/portal/roots.pem /run/tinypki/portal/intermediates.pem
+			}
+		}
+	}
+}

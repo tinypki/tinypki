@@ -1,0 +1,42 @@
+{
+	admin unix//run/caddy/admin.sock
+	# Otherwise, whenever a client interrupts a request or nothing answers it, the log would have this proxy's token, and what
+	# an identity provider sends the browser back with
+	log {
+		format filter {
+			request>headers>X-Tinypki-Proxy delete
+			request>uri query {
+				delete code
+				delete state
+			}
+		}
+	}
+	auto_https off
+	servers {
+		protocols h1 h2
+	}
+}
+
+https://{$TINYPKI_ADMIN_HOSTNAME} {
+	tls /run/tinypki/admin/server.pem /run/tinypki/admin/server.pem {
+		client_auth {
+			mode require_and_verify
+			trust_pool file {
+				pem_file /run/tinypki/admin/roots.pem /run/tinypki/admin/intermediates.pem
+			}
+		}
+	}
+	# only with a certificate of this CA (above); whose certificates get in is up to the webapp
+	@backend path /api/* /public/docs /public/docs/* /public/healthz /openapi.json
+	handle @backend {
+		reverse_proxy webapp:8080 {
+			# the panel's token and the verified client certificate, in one header (webapp: internal/proxy.py)
+			header_up X-TinyPKI-Proxy "{$PROXY_AUTH_TOKEN} {tls_client_certificate_der_base64}"
+		}
+	}
+	handle {
+		reverse_proxy frontend:8080 {
+			header_up -X-TinyPKI-Proxy
+		}
+	}
+}

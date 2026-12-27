@@ -21,10 +21,10 @@ from datetime import datetime, timedelta, timezone
 
 from browser import Browser, at_once
 from common import (ACCESS_ADMIN_HOST, ACCESS_ADMIN_PORT, ACCESS_HOST, ACCESS_HTTPS_PORT, ACCESS_HTTP_PORT, ACCESS_PROJECT,
-                    ACCESS_SERVICES_PORT, ACME_CLIENT, ACME_CLIENT_HOST, ACME_CLIENT_PORT, CADDY_IMAGE, Certificate, ECHO,
-                    FLOOD, Http, MOCK, MOCK_HOST, MOCK_PORT, ROOT, SERVICE_HOST, SERVICE_TLS_HOST, Scenario, TinyPKI, VERSION,
-                    check, check_gateway, invitation_code, log, new_csr, no_answer, openssl, redeem_client_side, redirected,
-                    run, serial_of, server_cert, step, wait_until)
+                    ACCESS_SERVICES_PORT, ACCESS_STEPCA_HOST, ACCESS_STEPCA_PORT, ACME_CLIENT, ACME_CLIENT_HOST,
+                    ACME_CLIENT_PORT, CADDY_IMAGE, Certificate, ECHO, FLOOD, Http, MOCK, MOCK_HOST, MOCK_PORT, ROOT,
+                    SERVICE_HOST, SERVICE_TLS_HOST, Scenario, TinyPKI, VERSION, check, check_gateway, invitation_code, log,
+                    new_csr, no_answer, openssl, redeem_client_side, redirected, run, serial_of, server_cert, step, wait_until)
 
 MOCK_URL = f"https://{MOCK_HOST}:{MOCK_PORT}"
 GITHUB = {"kind": "OAUTH2", "client_id": "tinypki", "client_secret": "e2e:secret/+", "scopes": "read:user",
@@ -44,10 +44,10 @@ services:
       TINYPKI_TWILIO_API_URL: https://{MOCK_HOST}:{MOCK_PORT}
       TINYPKI_REDEEM_RATE_LIMIT: "1000"
       TINYPKI_EXPIRY_CHECK_INTERVAL: "2"
-  caddy-admin:
+  ca:
     networks:
       default:
-        aliases: [{ACCESS_ADMIN_HOST}]
+        aliases: [{ACCESS_STEPCA_HOST}]
   caddy-portal:
     environment:
       # Step CA's ACME server plays a public one, which the system would trust
@@ -130,7 +130,8 @@ class Access(Scenario):
         shutil.copy(os.path.join(ROOT, "tests", "e2e", "mock_services.py"), self.files_dir)
         super().__init__(args, workdir, ACCESS_PROJECT, {
             "TINYPKI_HOSTNAME": ACCESS_HOST, "TINYPKI_PORTAL_PORT": str(ACCESS_HTTPS_PORT),
-            "TINYPKI_HTTP_PORT": str(ACCESS_HTTP_PORT), "STEPCA_PORT": "19001", "TINYPKI_CA_NAME": "E2E Works",
+            "TINYPKI_HTTP_PORT": str(ACCESS_HTTP_PORT), "STEPCA_PORT": str(ACCESS_STEPCA_PORT), "STEPCA_HOSTNAME": ACCESS_STEPCA_HOST,
+            "TINYPKI_CA_NAME": "E2E Works",
             "TINYPKI_ADMIN_HOSTNAME": ACCESS_ADMIN_HOST, "TINYPKI_ADMIN_PORT": str(ACCESS_ADMIN_PORT),
             "TINYPKI_SERVICES_PORT": str(ACCESS_SERVICES_PORT), "TINYPKI_SERVICES_HSTS": "True", "TINYPKI_IPV6": "true",
             "TINYPKI_PUBLIC_ACME": "https://ca:9000/acme/public/directory", "TINYPKI_PUBLIC_ACME_EMAIL": "pki@e2e.test",
@@ -177,31 +178,25 @@ class Access(Scenario):
         me = self.https.json("GET", "/api/me", cert=self.adm)
         check(me["role"] == "ADMIN", f"administrator: {me}")
 
-    @step("servers obtain certificates with ACME through Caddy")
+    @step("servers obtain certificates from Step CA with ACME")
     def acme_for_servers(self) -> None:
-        check(self.https.request("GET", "/acme/servers/directory")[0] == 404, "there is no such provisioner yet")
+        # what the panel shows is an address of Step CA itself, whose certificate has the name from STEPCA_HOSTNAME
+        step_ca = Http(f"https://{ACCESS_STEPCA_HOST}:{ACCESS_STEPCA_PORT}", self.root)
+        check(step_ca.request("GET", "/acme/servers/directory")[0] == 404, "there is no such provisioner yet")
         created = self.admin("POST", "step-ca/provisioners", 201, name="servers", type="ACME", acme={"challenges": ["HTTP_01"]})
-        base = f"https://{ACCESS_ADMIN_HOST}:{ACCESS_ADMIN_PORT}/acme/servers"
+        base = f"{step_ca.base}/acme/servers"
         check(created["acme_directory"] == f"{base}/directory", f"address in the panel: {created['acme_directory']}")
-        directory = self.https.json("GET", "/acme/servers/directory")
+        directory = step_ca.json("GET", "/acme/servers/directory")
         check(directory["newOrder"] == f"{base}/new-order", f"addresses for clients, with the port: {directory}")
-        status, content, _ = self.https.panel.request("GET", "/acme/servers/new-order")
-        check(status == 405 and b"acme:error:malformed" in content, f"the acme service checks requests: {status} {content[:200]!r}")
-        # the rest of Step CA's API, however it's written; what isn't ACME needs a certificate
-        for path in ("/acme/servers/../../admin/provisioners", "/acme/servers%2F..%2F..%2Fadmin/provisioners",
-                     "/2.0/acme/servers/directory", "/acme/../admin/provisioners", "/acme/%2e%2e/admin/provisioners",
-                     "/acme/%252e%252e/admin/provisioners", "/acme/servers/../../provisioners",
-                     "/acme/servers/%2e%2e/%2e%2e/roots.pem", "/admin/provisioners",
-                     "/provisioners", "/1.0/sign", "/health", "/acme", "/acme/", "/acme/servers"):
-            status, content, _ = self.https.panel.request("GET", path)
-            check(status in (400, 401, 404) and b"provisioner" not in content.lower(), f"{path}: {status} {content[:200]!r}")
+        # nowhere else
         status, content, _ = Http(self.https.base, self.root).request("GET", "/acme/servers/directory")
         check(b"newOrder" not in content, f"ACME isn't on the extranet: {status} {content[:200]!r}")
+        check(no_answer(self.https.panel, "/acme/servers/directory"), "nor at the panel's address")
 
         # another Caddy plays the server; both it and Step CA have to reach the other one
         client = os.path.join(self.files_dir, "acme-client")
         open(client, "w").write(f"""{{
-                acme_ca https://{ACCESS_ADMIN_HOST}/acme/servers/directory
+                acme_ca https://{ACCESS_STEPCA_HOST}:9000/acme/servers/directory
                 acme_ca_root /root.pem
             }}
             {ACME_CLIENT_HOST} {{

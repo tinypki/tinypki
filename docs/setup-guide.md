@@ -8,7 +8,7 @@
 
 ## Configuration
 
-The whole bundle is a single `compose.yml`. Its settings are in `.env` next to it; two of them matter from the start:
+The bundle is `compose.yml`, and `postgres/init.sql` next to it, which creates the databases on the first start. Its settings are in `.env` next to it; two of them matter from the start:
 ```
 TINYPKI_HOSTNAME=pki.example.lan
 TINYPKI_CA_NAME=Example Ltd
@@ -26,7 +26,7 @@ from the hostname. The panel has [an address of its own](#panel-and-extranet). T
 | `TINYPKI_CRL_URL` | `http://TINYPKI_HOSTNAME/public/api/crl` | see [CRL](#crl) |
 | `TINYPKI_IPV6` | `false` | see [IPv6](#ipv6) |
 | `TINYPKI_PUBLIC_ACME...`, `TINYPKI_WILDCARD_DOMAIN`, `TINYPKI_DNS_...` | | see [Certificates of TinyPKI's addresses](#certificates-of-tinypkis-addresses) |
-| `STEPCA_PORT` | `9000` | the port of Step CA on `127.0.0.1`, for [Step CLI](#step-cli) |
+| `STEPCA_BIND`, `STEPCA_PORT`, `STEPCA_HOSTNAME` | `127.0.0.1`, `9000`, `localhost` | the address of Step CA, for [Step CLI](#step-cli) and [ACME](#acme-for-servers) |
 | `TINYPKI_BACKUP_DIR` | `./backups` | see [Backup and restore](#backup-and-restore) |
 | `TINYPKI_LANDING_URL` | | see [Certificates without access to the panel](#certificates-without-access-to-the-panel) |
 | `TINYPKI_SMTP_...`, `TINYPKI_TWILIO_...` | | see [Verifying invited collaborators](#verifying-invited-collaborators) |
@@ -45,12 +45,15 @@ TinyPKI has three addresses, each with a reverse proxy of its own (all are Caddy
 | | Portal | Services | Panel |
 |---|---|---|---|
 | Address | `https://TINYPKI_HOSTNAME:TINYPKI_PORTAL_PORT` | hostnames of [published services](services.md), port `TINYPKI_SERVICES_PORT` | `https://TINYPKI_ADMIN_HOSTNAME:TINYPKI_ADMIN_PORT` |
-| For | everybody who gets a certificate; it can face the Internet | collaborators who use a service; it can face the Internet | administrators and operators, and servers that use ACME |
-| Offers | the page `/access`, where invitations are redeemed, the list of a person's services, the CRL and the root certificates | the services | the panel, the API and its documentation, [ACME](#acme-for-servers) |
-| Without a client certificate | everything except the list of services | nothing: the TLS handshake fails, whatever hostname is asked for | only a page that says so, and ACME |
+| For | everybody who gets a certificate; it can face the Internet | collaborators who use a service; it can face the Internet | administrators and operators |
+| Offers | the page `/access`, where invitations are redeemed, the list of a person's services, the CRL and the root certificates | the services | the panel, the API and its documentation |
+| Without a client certificate | everything except the list of services | nothing: the TLS handshake fails, whatever hostname is asked for | nothing: the TLS handshake fails |
 | Service in `compose.yml` | `caddy-portal` | `gateway` | `caddy-admin` |
 
 The first two are the *extranet*. Neither can connect to TinyPKI itself, only to `dmz`, see [below](#the-dmz).
+
+Without a valid certificate, the browser shows an error of its own instead of the panel, such as `ERR_BAD_SSL_CLIENT_AUTH_CERT`. If you
+have just imported your certificate, or once chose "Cancel" when asked for it, restart the browser.
 
 The panel listens on `127.0.0.1` by default, so only the machine that runs TinyPKI can reach it. To open it from elsewhere,
 either
@@ -104,27 +107,24 @@ Each service of the bundle is only in the Docker networks that it needs:
 | Network | Services | Way out |
 |---|---|---|
 | `database` | `db`, and what uses it: `ca`, `webapp`, `bootstrap`, `backup` | no |
-| `panel` | `caddy-admin`, and what it publishes: `frontend`, `webapp`, `acme` | no |
-| `acme` | `acme`, `ca` | no |
+| `panel` | `caddy-admin`, and what it publishes: `frontend`, `webapp` | no |
 | `intranet` | `caddy-admin` with its published port | yes |
 | `dmz` | `dmz`, `webapp` | no |
 | `extranet` | `caddy-portal`, `gateway`, `caddy-http`, `dmz` | no |
 | `edge` | `caddy-portal`, `gateway`, `caddy-http` with their published ports | yes |
 | `wildcard` | `wildcard`, which obtains [wildcard certificates](#public-ca-with-dns-01) | yes |
-| `default` | `webapp`, `ca`; for identity providers, SMTP and Twilio, and for checks of ACME and webhooks | yes |
+| `default` | `webapp`, `ca` with its published port; for identity providers, SMTP and Twilio, and for checks of ACME and webhooks | yes |
 
-So `caddy-admin` can't connect to the database, and to Step CA only through [`acme`](#acme-for-servers), which lets nothing but
-ACME through. The attach mode has neither the `database` network nor `acme`, and `webapp` connects to your Step CA and database
-through `default`.
+So `caddy-admin` can't connect to the database or to Step CA. The attach mode has no `database` network, and `webapp` connects to
+your Step CA and database through `default`.
 
 All of them run without Linux capabilities, except for the few that the compose file names for a service, and can't gain any.
 The reverse proxies have none at all, and don't run as root: the setting `net.ipv4.ip_unprivileged_port_start` of their containers lets
 them use the ports 80 and 443. Docker refuses it together with `network_mode: host`.
-`webapp`, `ca`, `frontend`, `dmz`, `acme`, `bootstrap` and `secrets` also have a read-only file system, apart from their volumes and
-`/tmp`; Compose can't do that for services that get their configuration from the compose file. If you add a service or a
-`compose.override.yml`, connect it to the networks it needs: the database isn't in `default`.
+All but PostgreSQL's (`db`, `backup` and `restore`) also have a read-only file system, apart from their volumes and what they keep in
+memory. If you add a service or a `compose.override.yml`, connect it to the networks it needs: the database isn't in `default`.
 
-These are up to nine networks, and Docker has room for about 30 on a machine by default. If it says `all predefined address pools have
+These are up to eight networks, and Docker has room for about 30 on a machine by default. If it says `all predefined address pools have
 been fully subnetted`, remove networks that nothing uses (`docker network prune`), or give Docker more addresses with
 [`default-address-pools`](https://docs.docker.com/engine/network/#subnet-allocation).
 
@@ -178,11 +178,12 @@ certificate; `ca` then logs a warning if the variable has another value.
 | `8443` | `caddy-portal` | the portal, for everybody: invitations, signing in, the CRL | `TINYPKI_PORTAL_PORT`, `TINYPKI_PORTAL_BIND` |
 | `80` | `caddy-http` | the [CRL](#crl) and checks by [a public CA](#certificates-of-tinypkis-addresses); everything else is redirected to port 443 | `TINYPKI_HTTP_PORT` |
 | `14443` on `127.0.0.1` | `caddy-admin` | the panel | `TINYPKI_ADMIN_PORT`, `TINYPKI_ADMIN_BIND` |
+| `9000` on `127.0.0.1` | none: Step CA itself | [Step CLI](#step-cli) and [ACME](#acme-for-servers) | `STEPCA_PORT`, `STEPCA_BIND` |
 
 Open 443, 8443 and 80 to the Internet, the last one for programs that check certificates with the CRL, for certificates with
 `http-01` and for the redirect. Without `..._BIND` the first three are open on all addresses of the machine.
 
-They are four programs, not one, so that an error in one of them can't open another one's doors. If Caddy ever mixed up
+The reverse proxies are four programs, not one, so that an error in one of them can't open another one's doors. If Caddy ever mixed up
 hostnames, for example, port 443 would still refuse everybody without a certificate, because it knows no hostname where that is
 different, and port 8443 would have nothing to mix up, because it knows only TinyPKI's own.
 
@@ -365,7 +366,8 @@ of them comes from: the repository, the commit and the workflow. To check it wit
 gh attestation verify oci://ghcr.io/tinypki/tinypki:5.0.0 --repo tinypki/tinypki
 ```
 
-The same goes for `tinypki-frontend`, `tinypki-dmz` and `tinypki-ca`. What an image consists of (SBOM), and how it was built, is stored with it:
+The same goes for the other images: `tinypki-frontend`, `tinypki-dmz`, `tinypki-ca`, `tinypki-gateway`, `tinypki-caddy-portal`,
+`tinypki-caddy-http`, `tinypki-caddy-admin` and `tinypki-wildcard`. What an image consists of (SBOM), and how it was built, is stored with it:
 
 ```
 docker buildx imagetools inspect ghcr.io/tinypki/tinypki:5.0.0 --format '{{json .SBOM}}'
@@ -373,13 +375,59 @@ docker buildx imagetools inspect ghcr.io/tinypki/tinypki:5.0.0 --format '{{json 
 ```
 
 Without `TINYPKI_VERSION` in `.env`, the images are the newest ones of version 5 (`5`). Set it to a version (e.g. `5.0.0`), and
-change it when you have checked the new one, see [Updating](#updating). The images of PostgreSQL, Caddy and lego are pinned by
-their digests in the compose file.
+change it when you have checked the new one, see [Updating](#updating). The image of PostgreSQL is pinned by
+its digest in the compose file.
 
 To build the images from this repository instead of pulling them:
 ```
 docker compose -f compose.yml -f compose.build.yml up -d --build
 ```
+
+### Known vulnerabilities in the images
+
+When images are published, the summary of the workflow's run lists their known vulnerabilities for which there is a fix. Your own
+scanner will show similar ones. Such a list says less about the security of an installation than it seems to.
+
+**Where they come from.** TinyPKI is built on unmodified official releases:
+
+| Image | Built on |
+|---|---|
+| `tinypki` | the official Python image, with the Python packages in `webapp/requirements.txt` |
+| `tinypki-gateway`, `tinypki-caddy-portal`, `tinypki-caddy-http`, `tinypki-caddy-admin` | the official Caddy image, each with a configuration and a small program that starts Caddy and uses only Go's standard library |
+| `tinypki-wildcard` | the official lego image, with a small program of the same kind that starts lego |
+| `tinypki-frontend` | the official Caddy image, with the panel's files |
+| `tinypki-ca` | Smallstep's official Step CA image, with a tool for moving its old databases, built from Smallstep's source code |
+| `tinypki-dmz` | nothing but TinyPKI's own program, which uses only Go's standard library |
+
+PostgreSQL is used as its maintainers publish it. A vulnerability in one of these
+images is therefore in the original, too. In 5.0.0-rc1, all that were listed for `tinypki`, `tinypki-frontend` and `tinypki-ca`
+were also in the official images below them, and there were none in `tinypki-dmz`.
+
+**What they mean.** A scanner compares version numbers. It finds that an affected version is present, but not whether anybody can
+reach the affected code, let alone exploit it. Some examples from 5.0.0-rc1:
+
+| Listed | Why it doesn't affect TinyPKI |
+|---|---|
+| all *critical* ones in `tinypki-ca`, e.g. CVE-2026-39831 (SSH security keys) | They are in `step-kms-plugin`, a separate program for keys in hardware modules and cloud services. It's a part of Step CA's image, but TinyPKI never runs it. |
+| CVE-2026-119586 in SQLite | It's in SQLite's command-line program, which isn't in the image. TinyPKI's database is PostgreSQL. |
+| CVE-2026-107784 in Python | It's only on Windows. The image is Linux. |
+| CVE-2026-124747 in BusyBox | It's in `wget`, when it resumes a download from an FTP server. TinyPKI downloads nothing with it. |
+
+Not all of them can be ruled out like this. Caddy, for example, may be affected by some of the vulnerabilities in the version of Go
+that it was built with, which can make it use a lot of memory or processor time. That's one of the reasons why the containers that
+face the Internet have a [memory limit](#limits), no privileges and no connection to Step CA.
+
+**Why we don't replace the affected parts ourselves.** We could update libraries inside of the official images, or build Caddy and
+Step CA with newer ones. We don't, on purpose:
+
+* Nobody else would have tested that combination. If it behaves in another way when it verifies certificates or reads requests,
+  the result can be a real vulnerability in place of a theoretical one.
+* Official releases are used, examined and reported on by many people. What is known about them wouldn't hold for our own builds.
+* They are easier to audit: the images' digests can be compared with the ones that their maintainers publish.
+
+Instead, new official images are adopted with TinyPKI's next releases, so [keep it up to date](#updating). If you find that one of
+these vulnerabilities can be exploited in TinyPKI, that's a vulnerability of TinyPKI for us, wherever the code comes from:
+[please report it](../SECURITY.md).
 
 ## Bootstrap
 
@@ -815,7 +863,7 @@ With the database of such a version, `webapp` doesn't start, and says `Can't loc
 
 1. [Make a backup](#backup-and-restore). There is no way back to an older version other than restoring one.
 2. Read what the [new version](https://github.com/tinypki/tinypki/releases) changes.
-3. Replace `compose.yml` with the one of the new version, and set `TINYPKI_VERSION` in `.env` to the same version. `.env` and
+3. Replace `compose.yml` and the files that you have in `postgres/` with those of the new version, and set `TINYPKI_VERSION` in `.env` to the same version. `.env` and
    `compose.override.yml` stay otherwise as they are.
 4. Run
    ```
@@ -832,6 +880,14 @@ the names of services and networks, may change with every version.
 
 ## Backup and restore
 
+The scripts for this aren't needed to run TinyPKI, so they are downloaded separately, into the directory with `compose.yml`. Take them from
+the same version:
+```
+curl --create-dirs -o postgres/backup.sh https://raw.githubusercontent.com/tinypki/tinypki/v5.0.0/postgres/backup.sh
+curl --create-dirs -o postgres/restore.sh https://raw.githubusercontent.com/tinypki/tinypki/v5.0.0/postgres/restore.sh
+```
+
+Then
 ```
 mkdir -p backups
 docker compose run --rm backup
@@ -848,7 +904,7 @@ docker compose up -d
 `restore` refuses to run unless the `secrets`, `step` and `pgdata` volumes are empty.
 
 > [!IMPORTANT]
-> * Keep `.env`, `compose.yml`, and `compose.override.yml` and `dns-credentials.env` if you have them, as well: they aren't in the
+> * Keep `.env`, `compose.yml`, `postgres/`, and `compose.override.yml` and `dns-credentials.env` if you have them, as well: they aren't in the
 >   backup, and the addresses have to stay the same.
 > * Whatever happened after the backup is lost, **also revocations**: certificates revoked since then work again. Revoke them once
 >   more, and make backups regularly, for example every night with `cron`.
@@ -873,7 +929,7 @@ restic init
 Then, in the directory with `compose.yml`, with the same two variables, for example every night with `cron`:
 ```
 docker compose run --rm -T backup &&
-  restic backup --tag tinypki backups .env compose.yml &&
+  restic backup --tag tinypki backups .env compose.yml postgres &&
   rm backups/tinypki-*.tar &&
   restic forget --tag tinypki --group-by tags --keep-daily 7 --keep-weekly 5 --keep-monthly 12 --prune
 ```
@@ -1050,37 +1106,52 @@ provisioner used by a Step CA super admin can only be changed with Step CLI.
 
 ### ACME for servers
 
-Servers can obtain and renew certificates by themselves, with any ACME client (certbot, Caddy, Traefik, cert-manager...):
+Servers can obtain and renew certificates by themselves, with any ACME client (certbot, Caddy, Traefik, cert-manager...). They
+connect to Step CA itself, which by default only the machine that runs TinyPKI can reach:
 
-1. Create a provisioner of the type ACME under "Provisioners", for example `servers`. Its page shows the address of its
-   directory: `https://TINYPKI_ADMIN_HOSTNAME:TINYPKI_ADMIN_PORT/acme/servers/directory`.
-2. Make the client trust your root certificate, from `https://TINYPKI_HOSTNAME:8443/public/api/roots.pem`. For example:
+1. Let Step CA listen on an address of this machine in your internal network, and give it a name there. In `.env`:
+   ```
+   STEPCA_BIND=10.0.0.5
+   STEPCA_HOSTNAME=ca.example.lan
+   ```
+   Set up DNS for the name, and run `docker compose up -d`. Step CA adds the name to its own certificate.
+2. Create a provisioner of the type ACME under "Provisioners", for example `servers`. Its page shows the address of its
+   directory: `https://ca.example.lan:9000/acme/servers/directory`.
+3. Make the client trust your root certificate, from `https://TINYPKI_HOSTNAME:8443/public/api/roots.pem`. For example:
    ```
    REQUESTS_CA_BUNDLE=roots.pem certbot certonly --standalone -d app.example.lan \
-     --server https://pki-admin.example.lan:14443/acme/servers/directory
+     --server https://ca.example.lan:9000/acme/servers/directory
    ```
 
 Certificates are valid for 24 hours unless you change it, so the client has to renew them automatically.
 
-ACME is available at the panel's address, so servers have to be able to reach that one (see
-[Panel and extranet](#panel-and-extranet)); on the extranet it isn't. Nobody needs a client certificate for it. Nothing is open until
-you create a provisioner.
+Step CA has to reach the server to check that it controls the name: on port 80 for `http-01`, or 443 for `tls-alpn-01`. It
+resolves names with the DNS of the host that runs Docker; that host's `/etc/hosts` doesn't count. With `dns-01` it only
+needs the DNS record.
 
-Between Caddy and Step CA there is a small service, `acme`, the same program as [the DMZ](#the-dmz). It knows the resources of
-an ACME server and refuses everything else, so the rest of Step CA's API stays unreachable from outside. It checks the form of
-requests and answers, but not signatures and names: those are up to Step CA.
-
-* Step CA has to reach the server to check that it controls the name: on port 80 for `http-01`, or 443 for `tls-alpn-01`. It
-  resolves names with the DNS of the host that runs Docker; that host's `/etc/hosts` doesn't count. With `dns-01` it only
-  needs the DNS record.
-* Other machines can't use it while the panel's hostname ends with `.localhost`.
+In the attach mode, clients connect to your own Step CA, as before.
 
 > [!WARNING]
-> ACME asks for no password: **everybody who can reach the panel's address** can get a certificate for each name or IP address they
-> control, without an invitation, and make Step CA connect to it. If that address can be reached from the Internet, that
-> means everybody's own domains. Limit it with the "Name policy" to your own domains (it applies to all provisioners), or
-> with a firewall. By default these certificates are for clients too, so services that accept any client certificate of your CA
-> would accept them; choose only "server" in the provisioner's certificate template. They never give access to the panel.
+> ACME asks for no password: **everybody who can reach Step CA** can get a certificate for each name or IP address they
+> control, without an invitation, and make Step CA connect to it. By default these certificates are for clients too, so services
+> that accept any client certificate of your CA would accept them; choose only "server" in the provisioner's certificate
+> template. They never give access to the panel.
+
+#### Who can reach Step CA
+
+With `STEPCA_BIND`, Step CA's whole API can be reached at that address, as in every installation of Step CA without TinyPKI, and
+not only ACME. Changes need a certificate or a token there, but the list of provisioners, with their encrypted keys, is public.
+TinyPKI's DMZ is for what faces the Internet, and doesn't protect this port. So use an address in a network that you trust, and
+**don't open the port to the Internet**: `0.0.0.0` means all addresses of the machine, and Docker opens the port
+[past the firewall](#panel-and-extranet) of `ufw` and `firewalld`.
+
+If you want to limit it further:
+
+* use an address in a VPN, such as WireGuard, that only your servers are connected to;
+* limit the "Name policy" to your own domains; it applies to all provisioners;
+* leave `STEPCA_BIND` as it is, and put a reverse proxy of your own in front of `127.0.0.1:9000`, which lets only
+  `/acme/<provisioner>/` through. It has to keep the `Host` header, with the port, because Step CA builds the addresses for clients
+  from it. The panel then shows another address than the one that clients use.
 
 ### Keys and validity
 

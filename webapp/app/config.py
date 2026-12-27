@@ -183,8 +183,8 @@ if TINYPKI_LANDING_URL and not re.match(r"^https?://", TINYPKI_LANDING_URL):
 # Distribution Point in Step CA's CRL (crl.idpURL). Defaults to TINYPKI_PUBLIC_URL + /public/api/crl
 TINYPKI_CRL_URL = get_env_var("TINYPKI_CRL_URL") or (TINYPKI_PUBLIC_URL + "/public/api/crl" if TINYPKI_PUBLIC_URL else None)
 
-# Where ACME clients reach Step CA's provisioners (<this>/<name>/directory), when a reverse proxy publishes them, as the
-# panel's does in the bundle. Otherwise clients connect to STEPCA_URL
+# Where ACME clients reach Step CA's provisioners (<this>/<name>/directory), if not at STEPCA_URL: in the bundle, that is a name
+# which only containers know
 TINYPKI_ACME_URL = (get_env_var("TINYPKI_ACME_URL") or "").rstrip("/") or None
 
 if TINYPKI_ACME_URL:
@@ -202,8 +202,6 @@ TINYPKI_ADMIN_DIR = get_env_var("TINYPKI_ADMIN_DIR")
 TINYPKI_PORTAL_DIR = get_env_var("TINYPKI_PORTAL_DIR")
 # the services'; it has no certificate of its own, but the configuration of published services (internal/gateway_config.py)
 TINYPKI_GATEWAY_DIR = get_env_var("TINYPKI_GATEWAY_DIR")
-# not a reverse proxy: the service between the panel's one and Step CA's ACME server (dmz/acme.go), only for Step CA's root
-TINYPKI_ACME_DIR = get_env_var("TINYPKI_ACME_DIR")
 # the port that services are published on, which is a part of their addresses
 TINYPKI_SERVICES_PORT = int(get_env_var("TINYPKI_SERVICES_PORT", "443"))
 

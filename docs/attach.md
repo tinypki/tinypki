@@ -111,7 +111,7 @@ port `443`. `caddy-http` answers plain HTTP, with the CRL or a redirect. The add
 [in the same way](setup-guide.md#panel-and-extranet). TinyPKI issues their certificates through its
 provisioner, so Step CA doesn't have to reach them.
 
-`caddy-admin` doesn't publish Step CA's ACME provisioners here: clients connect to `STEPCA_URL`, as before.
+Servers that use ACME connect to your Step CA at `STEPCA_URL`, as before.
 
 ## Checking the setup
 

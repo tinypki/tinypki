@@ -82,6 +82,7 @@ On the server:
 ```
 mkdir tinypki && cd tinypki
 curl -O https://raw.githubusercontent.com/tinypki/tinypki/v5.0.0/compose.yml
+curl --create-dirs -o postgres/init.sql https://raw.githubusercontent.com/tinypki/tinypki/v5.0.0/postgres/init.sql
 install -m 600 /dev/null dns-credentials.env
 ```
 
@@ -149,7 +150,8 @@ docker compose logs bootstrap
    ```
    ssh -L 14443:127.0.0.1:14443 <server>
    ```
-5. Open `https://admin.tinypki.localhost:14443` and choose your certificate. If the browser doesn't ask for it, restart it.
+5. Open `https://admin.tinypki.localhost:14443` and choose your certificate. If the browser doesn't ask for it and
+   shows a connection error, restart it: without a certificate, the panel doesn't answer.
 
 If you have a VPN to the server, the panel can listen there instead, which is more convenient for several administrators: see [Panel and extranet](setup-guide.md#panel-and-extranet).
 
@@ -177,8 +179,10 @@ OAuth 2.0). That's optional and off by default: see [Identity providers](setup-g
 ## 8. Before you rely on it
 
 * **Make a backup**, and repeat it regularly. It contains all keys and isn't encrypted, so store it
-  [with restic](setup-guide.md#encrypted-backups-with-restic), together with `compose.yml`, `.env` and `dns-credentials.env`, which aren't in it:
+  [with restic](setup-guide.md#encrypted-backups-with-restic), together with `compose.yml`, `postgres/`, `.env` and
+  `dns-credentials.env`, which aren't in it. The script for it is [a file of its own](setup-guide.md#backup-and-restore):
   ```
+  curl --create-dirs -o postgres/backup.sh https://raw.githubusercontent.com/tinypki/tinypki/v5.0.0/postgres/backup.sh
   mkdir -p backups
   docker compose run --rm backup
   ```

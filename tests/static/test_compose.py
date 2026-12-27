@@ -14,10 +14,9 @@ BUNDLE, ATTACH = (yaml.safe_load((ROOT / name).read_text()) for name in ("compos
 
 # only the bundle has a CA and a database of its own
 ONLY_IN_BUNDLE = {
-    "services": {"acme", "backup", "ca", "db", "restore"},
-    "configs": {"backup-script", "db-init", "restore-script"},
-    "networks": {"acme", "database"},
-    "volumes": {"acme-files", "pgdata", "step"},
+    "services": {"backup", "ca", "db", "restore"},
+    "networks": {"database"},
+    "volumes": {"pgdata", "step"},
 }
 
 # of the settings that TinyPKI's containers share: where the CA and the databases are
@@ -25,13 +24,13 @@ _ADDRESSES = {"STEPCA_URL", "STEPCA_FINGERPRINT", "STEPCA_DATABASE_URL", "STEPCA
               "TINYPKI_DATABASE_URL_PASSWORD_FILE"}
 
 DIFFERENT = {
+    # how PostgreSQL gets its scripts
+    "x-script",
     # started differently, from the ground up
     "services.bootstrap",
-    "services.secrets.command", "services.secrets.volumes",
-    "services.webapp.depends_on", "services.webapp.networks", "services.webapp.volumes",
-    "services.webapp.environment.TINYPKI_ACME_DIR", "services.webapp.environment.TINYPKI_ACME_URL",
-    "services.caddy-admin.depends_on",
-    "configs.caddy-admin-caddyfile.content",
+    "services.secrets.command",
+    "services.webapp.depends_on", "services.webapp.networks",
+    "services.webapp.environment.TINYPKI_ACME_URL",
     *(f"{where}.{name}" for where in ("x-tinypki-env", "services.webapp.environment") for name in _ADDRESSES),
 }
 
@@ -71,19 +70,11 @@ def test_the_rest_is_the_same():
 
 
 @pytest.mark.parametrize("path, only_in_bundle", [
-    ("services.webapp.networks", ["database"]),
-    ("services.webapp.volumes", ["acme-files:/run/tinypki/acme"]),
-    ("services.secrets.volumes", ["acme-files:/run/tinypki/acme"])])
+    ("services.webapp.networks", ["database"])])
 def test_different_lists_differ_only_in_this(path, only_in_bundle):
     _, service, key = path.split(".")
     bundle, attach = BUNDLE["services"][service][key], ATTACH["services"][service][key]
     assert [item for item in bundle if item not in only_in_bundle] == attach
-
-
-def test_panel_without_acme_is_the_same():
-    bundle, attach = (config["configs"]["caddy-admin-caddyfile"]["content"] for config in (BUNDLE, ATTACH))
-    without_acme, found = re.subn(r"(\t#[^\n]*\n)+\thandle /acme/\* \{\n.*?\n\t}\n", "", bundle, count=1, flags=re.DOTALL)
-    assert found and without_acme == attach
 
 
 @pytest.mark.parametrize("build, base", [("compose.build.yml", BUNDLE), ("compose.attach.build.yml", ATTACH)])

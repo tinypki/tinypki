@@ -67,9 +67,18 @@ server's proxy takes care of that.
 
 `dmz/` is the Go program between the Internet-facing reverse proxies and the webapp. It has no dependencies. `endpoints.go` lists
 what it lets through: **a new public endpoint, parameter or field of the API has to be added there too**; the end-to-end tests
-compare the list with the API's description. Its image is built by `frontend/Dockerfile`, because it contains the portal. `acme.go` is
-another service with the same program (`dmz acme`), between the panel's reverse proxy and Step CA's ACME server; it knows the
-resources of the Step CA version that TinyPKI uses. `python3 tests/checks.py dmz` runs its tests without Go on your machine.
+compare the list with the API's description. Its image is built by `frontend/Dockerfile`, because it contains the portal.
+`python3 tests/checks.py dmz` runs its tests without Go on your machine.
+
+## Reverse proxies
+
+`caddy/` has the four reverse proxies, an image for each: `admin/`, `portal/`, `gateway/` and `http/` contain the Caddyfile and `main.go`,
+which starts the Caddy of the official image. The steps that they share are in `start/`. Caddy itself is never changed or built here.
+`wildcard/` is no reverse proxy: it starts lego, which obtains certificates for two of them, and it shares the checks of the settings.
+
+**They have to stay easy to [audit](audit.md)**, for people and for programs: a Caddyfile is complete, even if a few lines are the same in
+another one; `main.go` says from top to bottom what happens; and the compose files only describe the deployment. They contain no scripts: PostgreSQL's are in
+`postgres/`, and mounted read-only.
 
 ## Dependencies
 
@@ -80,7 +89,7 @@ Nothing is updated by itself, security fixes included:
   changing the first one, write the second one with the command at its top. The image can't be built if they don't match.
   The tools of the [checks](#checks) are in `[dependency-groups]` and `webapp/requirements-dev.txt` in the same way.
 * **npm:** `package-lock.json` in `frontend/` and `webapp/swagger-ui/`.
-* **Go:** `dmz/` has no dependencies; `images/tinypki-ca/Dockerfile` names a commit of Step CA's repository, whose `go.sum` pins the rest.
+* **Go:** `dmz/` and `caddy/` have no dependencies; `images/tinypki-ca/Dockerfile` names a commit of Step CA's repository, whose `go.sum` pins the rest.
 * **Images:** the digests in the Dockerfiles, compose files and `tests/checks.py`, next to the tags. Change both; the digest of a tag is shown by
   `docker buildx imagetools inspect <image>:<tag>`. It must be the one of the whole list of platforms, which is the first in the output.
 * **Actions:** the commits in `.github/workflows/ci.yml`, with the versions in comments.
@@ -97,14 +106,14 @@ What can be checked without starting TinyPKI, in less than a minute. It only nee
 
 ```
 python3 tests/checks.py                    # everything
-python3 tests/checks.py pytest -k redeem   # or ruff, mypy, dmz, shellcheck; the rest is passed on to it
+python3 tests/checks.py pytest -k redeem   # or ruff, mypy, dmz, caddy, shellcheck; the rest is passed on to it
 ```
 
 * `ruff` and `mypy`: the linter and the type checker, configured in `webapp/pyproject.toml`.
 * `pytest`: the webapp's unit tests (`webapp/tests`), and `tests/static`, which compares `compose.yml` with `compose.attach.yml`. **What
   both files have must be the same in them**; the differences that are meant to be are listed in the test.
-* `dmz`: formatting, `go vet` and the tests of the DMZ.
-* `shellcheck`: the shell scripts, including the ones inside of the compose files.
+* `dmz` and `caddy`: formatting, `go vet` and the tests of the DMZ and of the programs that start the reverse proxies.
+* `shellcheck`: the shell scripts.
 
 The frontend's tests and type check run when its image is built.
 

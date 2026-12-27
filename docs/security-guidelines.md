@@ -2,8 +2,7 @@
 
 1. If you wish to expose Step CA to the public internet directly, we recommend to hide it behind a reverse proxy and only allow whitelisted endpoints to pass through.
    For example, if you only need to expose ACME provisioner to the public internet, the reverse proxy shouldn't allow anything apart from `/acme/<provisioner>/` routes.
-   The panel's Caddy and the `acme` service behind it do that, once you create an ACME provisioner: see [ACME for servers](setup-guide.md#acme-for-servers) for who can
-   obtain certificates then, and how to limit it.
+   TinyPKI doesn't do that for you: its Step CA is for the internal network only, see [ACME for servers](setup-guide.md#acme-for-servers).
 2. Make sure that none of your JWK provisioners is using a weak (<32 characters secure random) password. As per Step CA design, the provisioner configuration
    is remotely and publicly discoverable. In consequence, passwords for JWK provisioners may be offline brute-forced, so make sure to use really strong values everywhere.
 3. Make sure that nobody could accidentally obtain a certificate that would qualify them as a superadmin or admin role with the Remote Provisioner Management feature.
@@ -23,7 +22,8 @@
    which Step CA recognizes the provisioner of an admin's certificate. With such a certificate and network access
    to Step CA's API, they can act as a super admin. Treat every TinyPKI administrator as someone who controls the
    CA, give the role only to those you would also give Step CA's super admin to, and keep Step CA's API
-   unreachable for everyone else (the bundle publishes it on `127.0.0.1` only).
+   unreachable for everyone else. The bundle publishes it on `127.0.0.1` only; with [`STEPCA_BIND`](setup-guide.md#who-can-reach-step-ca),
+   everybody in that network can reach it.
 5. Never expose the `webapp` container's port to anything but the panel's reverse proxy and `dmz`. They authenticate themselves
    and pass the verified client certificate in the `X-TinyPKI-Proxy` header; `webapp` trusts whoever knows the token. The DMZ's
    token opens only what the extranet offers. The panel's token opens everything, so never give it to a reverse proxy that

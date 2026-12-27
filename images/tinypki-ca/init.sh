@@ -5,8 +5,8 @@
 # provisioner management, CRL. On its first start Step CA itself moves the provisioners from ca.json into the
 # database and creates the super admin "step" for the first JWK provisioner.
 #
-# Every start: validate ca.json, keep crl.idpURL equal to STEPCA_CRL_IDP_URL (the only setting managed after
-# init), then run step-ca.
+# Every start: validate ca.json, keep crl.idpURL equal to STEPCA_CRL_IDP_URL and STEPCA_HOSTNAME in dnsNames (the only
+# settings managed after init), then run step-ca.
 set -euo pipefail
 . /usr/local/lib/tinypki-ca/common.sh
 
@@ -57,6 +57,12 @@ fi
 if [ -n "${STEPCA_CRL_IDP_URL:-}" ] && [ "$(jq -r '.crl.idpURL // empty' "$CONFIG")" != "$STEPCA_CRL_IDP_URL" ]; then
   log "Setting crl.idpURL to $STEPCA_CRL_IDP_URL"
   edit_config --arg idp "$STEPCA_CRL_IDP_URL" '.crl.enabled = true | .crl.idpURL = $idp'
+fi
+
+# Step CA issues its own certificate for these names on every start
+if [ -n "${STEPCA_HOSTNAME:-}" ] && ! jq -e --arg name "$STEPCA_HOSTNAME" '.dnsNames | index($name)' "$CONFIG" >/dev/null; then
+  log "Adding $STEPCA_HOSTNAME to the names of Step CA's own certificate"
+  edit_config --arg name "$STEPCA_HOSTNAME" '.dnsNames += [$name]'
 fi
 
 exec /usr/local/bin/step-ca --password-file "$PASSWORD_FILE" "$CONFIG"
