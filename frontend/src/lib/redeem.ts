@@ -132,8 +132,8 @@ export async function generateKeys(algorithm: KeyAlgorithm): Promise<CryptoKeyPa
         return await crypto.subtle.generateKey(algorithm, true, ["sign", "verify"]) as CryptoKeyPair;
     } catch (e) {
         if ((e as Error).name === "NotSupportedError") {
-            throw new Error(`This browser can't generate the kind of key that is required (${algorithm.name}). `
-                + "Your invitation hasn't been used: open this page in another browser, such as a current version of Chrome.");
+            throw new Error("This browser can't generate the kind of key that is required. Your invitation hasn't been used: open this page "
+                + `in another browser, such as a current version of Chrome. (${algorithm.name})`);
         }
 
         throw e;

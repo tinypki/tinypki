@@ -63,6 +63,15 @@ Browsers send the client certificate with every request, so the API refuses stat
 websites (`webapp/app/internal/cross_site.py`). The panel and the API must therefore share an origin; the development
 server's proxy takes care of that.
 
+### The portal's languages
+
+The portal (`frontend/portal/`) is translated, the panel isn't. **To add a language**, copy `languages/en.tsx`, translate it, and add it to
+`LANGUAGES` in `language.tsx`, with the locale of Ant Design. The compiler finds texts that are missing. In the instructions for
+installing a certificate, use the names that buttons and menus have in that language.
+
+The API's messages are in English. `messages.ts` lists the ones that the portal translates, and shows others as they are. If you change
+such a message, change it there, too; a test compares them.
+
 ## DMZ
 
 `dmz/` is the Go program between the Internet-facing reverse proxies and the webapp. It has no dependencies. `endpoints.go` lists

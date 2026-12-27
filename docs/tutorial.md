@@ -138,7 +138,7 @@ docker compose logs bootstrap
 
 1. Open the link from the log, enter the code, and save the `.p12` file and the password that the page shows.
 2. Import the file as a client certificate: into the system for Chrome, Edge and Safari, or into Firefox itself (Settings → Certificates → Your
-   Certificates).
+   Certificates). The page shows the steps for your system after the download.
 3. The panel's own certificate is from your new CA, so your browser has to trust it. Download
    `https://pki.gw.example.com:8443/public/api/roots.pem`, compare its fingerprint with the one in the log, and import it as a
    trusted authority. Only administrators need this:

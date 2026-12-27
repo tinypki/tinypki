@@ -1,17 +1,18 @@
 import {DownloadOutlined, LoginOutlined} from "@ant-design/icons";
-import {Alert, Button, Card, Descriptions, Divider, Flex, Form, Input, Layout, Skeleton, Steps, Typography} from "antd";
+import {Alert, Button, Card, Descriptions, Divider, Flex, Form, Input, Skeleton, Steps, Typography} from "antd";
 import {type ReactNode, useEffect, useState} from "react";
 import {useSearchParams} from "react-router";
 
 import type {Enrollment, EnrollmentStep, Offer, RedeemInit} from "../src/api/types";
-import {Brand} from "../src/components/Brand";
 import {Tags} from "../src/components/Tags";
-import {ThemeSwitch} from "../src/components/ThemeSwitch";
-import {formatDuration} from "../src/lib/duration";
 import {
     downloadBundle, endEnrollment, getEnrollment, getRedeemOptions, initRedeem, type IssuedBundle, normalizeRedeemCode,
     redeem, type RedeemOptions, sendCode, signInUrl, startRedeem, verifyCode,
 } from "../src/lib/redeem";
+import {InstallGuide} from "./InstallGuide";
+import {useTexts} from "./language";
+import {translateMessage} from "./messages";
+import {PageFrame} from "./PageFrame";
 
 type Stage =
     | { name: "loading" | "code" }
@@ -23,11 +24,13 @@ const STEP: Record<Stage["name"], number> = {loading: 0, code: 0, confirm: 0, re
 
 /** For collaborators who get a certificate without an invitation. */
 function SelfServiceButtons({providers, only}: { providers: string[]; only: boolean }) {
+    const {t} = useTexts();
+
     return providers.length > 0 && (
         <Flex vertical gap={12}>
-            {!only && <Divider plain style={{margin: 0}}>or, without a code</Divider>}
+            {!only && <Divider plain style={{margin: 0}}>{t.orWithoutCode}</Divider>}
             {providers.map((name) => (
-                <Button key={name} size="large" icon={<LoginOutlined/>} href={signInUrl(name)} block>Sign in with {name}</Button>
+                <Button key={name} size="large" icon={<LoginOutlined/>} href={signInUrl(name)} block>{t.signInWith(name)}</Button>
             ))}
         </Flex>
     );
@@ -39,6 +42,7 @@ function CodeConfirmation({step, onDone}: { step: EnrollmentStep; onDone: () => 
     const [error, setError] = useState<Error | null>(null);
     const [busy, setBusy] = useState(false);
     const [form] = Form.useForm<{ code: string }>();
+    const {t, translate} = useTexts();
 
     const run = async (action: () => Promise<unknown>) => {
         setBusy(true);
@@ -67,24 +71,23 @@ function CodeConfirmation({step, onDone}: { step: EnrollmentStep; onDone: () => 
               })}>
             <Flex vertical gap={16}>
                 <Typography.Text>
-                    {sent ? "Enter the code sent to " : `Confirm your ${step.type === "EMAIL" ? "e-mail address" : "phone number"}: `}
-                    <strong>{step.hint}</strong>
+                    {(sent ? t.enterCodeSentTo : step.type === "EMAIL" ? t.confirmEmail : t.confirmPhone)(step.hint ?? "")}
                 </Typography.Text>
                 {sent && (
                     <Form.Item name="code" style={{margin: 0}} normalize={(value: string) => value.replace(/\D/g, "").slice(0, 6)}
-                               rules={[{required: true, len: 6, message: "The code has 6 digits"}]} validateTrigger="onSubmit">
+                               rules={[{required: true, len: 6, message: t.codeLength}]} validateTrigger="onSubmit">
                         <Input className="mono" size="large" inputMode="numeric" autoComplete="one-time-code" autoFocus
-                               aria-label="Code" placeholder="123456"/>
+                               aria-label={t.code} placeholder="123456"/>
                     </Form.Item>
                 )}
-                {error && <Alert type="error" showIcon title={error.message}/>}
+                {error && <Alert type="error" showIcon title={translate(error.message)}/>}
                 {sent
                     ? <Flex vertical gap={8}>
-                        <Button type="primary" size="large" htmlType="submit" loading={busy} block>Confirm</Button>
-                        <Button type="link" disabled={busy} onClick={() => void send()} block>Send another code</Button>
+                        <Button type="primary" size="large" htmlType="submit" loading={busy} block>{t.confirm}</Button>
+                        <Button type="link" disabled={busy} onClick={() => void send()} block>{t.sendAnotherCode}</Button>
                     </Flex>
                     : <Button type="primary" size="large" loading={busy} onClick={() => void send()} block>
-                        {step.type === "EMAIL" ? "Send a code by e-mail" : "Send a code by SMS"}
+                        {step.type === "EMAIL" ? t.sendEmail : t.sendSms}
                     </Button>}
             </Flex>
         </Form>
@@ -94,6 +97,8 @@ function CodeConfirmation({step, onDone}: { step: EnrollmentStep; onDone: () => 
 function OfferCard({offer, onChoose}: { offer: Offer; onChoose: (offer: Offer) => Promise<void> }) {
     const [error, setError] = useState<Error | null>(null);
     const [busy, setBusy] = useState(false);
+    const {t, duration, translate} = useTexts();
+    const problem = error?.message ?? offer.problem;
 
     const choose = async () => {
         setBusy(true);
@@ -112,15 +117,15 @@ function OfferCard({offer, onChoose}: { offer: Offer; onChoose: (offer: Offer) =
             <Flex vertical gap={12}>
                 {(offer.common_name || offer.subject_alt_names.length > 0) && (
                     <Descriptions column={1} size="small" items={[
-                        ...(offer.common_name ? [{key: "cn", label: "Name", children: offer.common_name}] : []),
+                        ...(offer.common_name ? [{key: "cn", label: t.name, children: offer.common_name}] : []),
                         ...(offer.subject_alt_names.length
-                            ? [{key: "sans", label: "Alternative names", children: <Tags values={offer.subject_alt_names}/>}] : []),
-                        {key: "validity", label: "Validity", children: `up to ${formatDuration(offer.not_after)}`},
+                            ? [{key: "sans", label: t.alternativeNames, children: <Tags values={offer.subject_alt_names}/>}] : []),
+                        {key: "validity", label: t.validity, children: t.upTo(duration(offer.not_after))},
                     ]}/>
                 )}
-                {(offer.problem || error) && <Alert type="warning" showIcon title={error?.message ?? offer.problem}/>}
+                {problem && <Alert type="warning" showIcon title={translate(problem)}/>}
                 {!offer.problem && (
-                    <Button type="primary" loading={busy} onClick={() => void choose()} block>Get this certificate</Button>
+                    <Button type="primary" loading={busy} onClick={() => void choose()} block>{t.getThisCertificate}</Button>
                 )}
             </Flex>
         </Card>
@@ -136,6 +141,7 @@ function ConfirmStep({enrollment, reload, onDone, onRestart}: {
 }) {
     const [confirming, setConfirming] = useState<string | null>(null);
     const {account, provider, error, offers} = enrollment;
+    const {t, translate} = useTexts();
     const isInvitation = enrollment.kind === "INVITATION";
     // the steps of a self-service certificate begin once it has been chosen
     const chosen = offers.find((o) => o.blueprint === confirming);
@@ -166,13 +172,13 @@ function ConfirmStep({enrollment, reload, onDone, onRestart}: {
     let content: ReactNode;
 
     if (failure) {
-        content = <Alert type="error" showIcon title={failure.message}/>;
+        content = <Alert type="error" showIcon title={translate(failure.message)}/>;
     } else if (error) {
-        content = signIn(`Sign in with ${provider} again`, true);
+        content = signIn(t.signInAgain(provider ?? ""), true);
     } else if (step?.type === "SIGN_IN") {
         content = <>
-            <Typography.Text>This invitation requires signing in with your {step.provider} account.</Typography.Text>
-            {signIn(`Sign in with ${step.provider}`, false)}
+            <Typography.Text>{t.signInRequired(step.provider ?? "")}</Typography.Text>
+            {signIn(t.signInWith(step.provider ?? ""), false)}
         </>;
     } else if (step) {
         content = <CodeConfirmation key={step.id} step={step} onDone={reload}/>;
@@ -180,12 +186,11 @@ function ConfirmStep({enrollment, reload, onDone, onRestart}: {
         content = <Skeleton active/>;
     } else if (!isInvitation && !account) {
         // came back without finishing
-        content = signIn(`Sign in with ${provider}`, false);
+        content = signIn(t.signInWith(provider ?? ""), false);
     } else if (!offers.length) {
         content = <>
-            <Alert type="warning" showIcon title="There's no certificate for this account"
-                   description={`Your ${provider} account doesn't meet the conditions. If you have an invitation code, start over and enter it.`}/>
-            {signIn("Use another account", true)}
+            <Alert type="warning" showIcon title={t.noOffer} description={t.noOfferHint(provider ?? "")}/>
+            {signIn(t.useAnotherAccount, true)}
         </>;
     } else {
         content = offers.map((offer) => (
@@ -195,14 +200,14 @@ function ConfirmStep({enrollment, reload, onDone, onRestart}: {
 
     return (
         <Flex vertical gap={20}>
-            {error && <Alert type="error" showIcon title={error}/>}
+            {error && <Alert type="error" showIcon title={translate(error)}/>}
             {account && (
                 <Typography.Text type="secondary">
-                    Signed in with {provider} as <strong>{account.username ?? account.email ?? account.name}</strong>
+                    {t.signedInWith(provider ?? "", account.username ?? account.email ?? account.name ?? "")}
                 </Typography.Text>
             )}
             {content}
-            <Button type="link" onClick={onRestart} block>Start over</Button>
+            <Button type="link" onClick={onRestart} block>{t.startOver}</Button>
         </Flex>
     );
 }
@@ -211,6 +216,7 @@ function CodeStep({notice, onDone}: { notice: string | null; onDone: (init: Rede
     const [error, setError] = useState<Error | null>(null);
     const [busy, setBusy] = useState(false);
     const [options, setOptions] = useState<RedeemOptions | null>(null);
+    const {t, translate} = useTexts();
 
     useEffect(() => {
         // the form for the code works without them
@@ -236,20 +242,20 @@ function CodeStep({notice, onDone}: { notice: string | null; onDone: (init: Rede
     return <>
         {notice && <Alert type="warning" showIcon title={notice}/>}
         {!options.invitations && (
-            <Alert type="info" showIcon title="Invitation codes are turned off here"
-                   description={options.providers.length ? "Sign in to get your certificate." : "Contact the administrator to get a certificate."}/>
+            <Alert type="info" showIcon title={t.invitationsOff}
+                   description={options.providers.length ? t.invitationsOffSignIn : t.invitationsOffContact}/>
         )}
         {options.invitations && <Form layout="vertical" onFinish={submit} requiredMark={false}>
-            <Form.Item name="code" label="Invitation code" normalize={normalizeRedeemCode} rules={[
-                {required: true, message: "Enter the code you received"},
-                {len: 24, message: "The code has 20 letters and digits"},
+            <Form.Item name="code" label={t.invitationCode} normalize={normalizeRedeemCode} rules={[
+                {required: true, message: t.invitationCodeMissing},
+                {len: 24, message: t.invitationCodeLength},
             ]} validateTrigger="onSubmit">
                 <Input className="mono" size="large" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" autoComplete="off"
                        spellCheck={false} autoFocus/>
             </Form.Item>
             <Flex vertical gap={16}>
-                {error && <Alert type="error" showIcon title={error.message}/>}
-                <Button type="primary" size="large" htmlType="submit" loading={busy} block>Continue</Button>
+                {error && <Alert type="error" showIcon title={translate(error.message)}/>}
+                <Button type="primary" size="large" htmlType="submit" loading={busy} block>{t.continue}</Button>
             </Flex>
         </Form>}
         <SelfServiceButtons providers={options.providers} only={!options.invitations}/>
@@ -260,6 +266,9 @@ function RequestStep({init, onDone}: { init: RedeemInit; onDone: (bundle: Issued
     const [error, setError] = useState<Error | null>(null);
     const [busy, setBusy] = useState(false);
     const {cn, sans, not_after, keygen_flow} = init.requirements;
+    const {t, duration} = useTexts();
+    // what the user can do about it, if it's one of the errors that are explained
+    const explanation = error && translateMessage(error.message, t.messages);
 
     const submit = async () => {
         setBusy(true);
@@ -276,95 +285,88 @@ function RequestStep({init, onDone}: { init: RedeemInit; onDone: (bundle: Issued
     return (
         <Flex vertical gap={20}>
             <Descriptions column={1} bordered size="small" items={[
-                ...(cn ? [{key: "cn", label: "Name", children: cn}] : []),
-                {key: "sans", label: "Alternative names", children: <Tags values={sans}/>},
-                {key: "validity", label: "Validity", children: `up to ${formatDuration(not_after)}`},
+                ...(cn ? [{key: "cn", label: t.name, children: cn}] : []),
+                {key: "sans", label: t.alternativeNames, children: <Tags values={sans}/>},
+                {key: "validity", label: t.validity, children: t.upTo(duration(not_after))},
             ]}/>
             <Typography.Text>
                 {keygen_flow === "CLIENT_SIDE"
-                    ? "Your private key will be generated in this browser and never leaves this device."
-                    : "Your private key will be generated on the server and sent to you together with the certificate."}
+                    ? t.keyFromBrowser
+                    : t.keyFromServer}
             </Typography.Text>
             {error
-                ? <Alert type="error" showIcon title="Your certificate couldn't be obtained" description={<>
-                    <Typography.Paragraph>
-                        Send the details below to the administrator, who may need to create a new invitation.
-                    </Typography.Paragraph>
+                ? <Alert type="error" showIcon title={t.requestFailed} description={<>
+                    {explanation && <Typography.Paragraph strong>{explanation}</Typography.Paragraph>}
+                    <Typography.Paragraph>{t.requestFailedHint}</Typography.Paragraph>
                     <pre className="mono pem" style={{whiteSpace: "pre-wrap"}}>{String(error.stack ?? error)}</pre>
                 </>}/>
-                : <Button type="primary" size="large" loading={busy} onClick={submit} block>Request certificate</Button>}
+                : <Button type="primary" size="large" loading={busy} onClick={submit} block>{t.requestCertificate}</Button>}
         </Flex>
     );
 }
 
-const PasswordStep = ({password, onDone}: { password: string; onDone: () => void }) => (
-    <Flex vertical gap={20}>
-        <Typography.Text>
-            Your certificate is ready. This password protects its file; you'll need it once, during installation.
-            Copy it to the clipboard and don't store it anywhere.
-        </Typography.Text>
+function PasswordStep({password, onDone}: { password: string; onDone: () => void }) {
+    const {t} = useTexts();
+
+    return <Flex vertical gap={20}>
+        <Typography.Text>{t.passwordHint}</Typography.Text>
         <Typography.Text className="mono" copyable strong style={{fontSize: 26, textAlign: "center"}}>
             {password}
         </Typography.Text>
-        <Button type="primary" size="large" onClick={onDone} block>I've copied the password</Button>
-    </Flex>
-);
+        <Button type="primary" size="large" onClick={onDone} block>{t.passwordCopied}</Button>
+    </Flex>;
+}
 
-const VerifyStep = ({password, onDone, onBack}: { password: string; onDone: () => void; onBack: () => void }) => (
-    <Form layout="vertical" onFinish={onDone} requiredMark={false}>
-        <Form.Item name="password" label="Paste the password to check that you have it" validateTrigger="onSubmit" rules={[{
+function VerifyStep({password, onDone, onBack}: { password: string; onDone: () => void; onBack: () => void }) {
+    const {t} = useTexts();
+
+    return <Form layout="vertical" onFinish={onDone} requiredMark={false}>
+        <Form.Item name="password" label={t.passwordCheck} validateTrigger="onSubmit" rules={[{
             validator: async (_, value?: string) => {
                 if (value?.trim() !== password) {
-                    throw new Error("This isn't the right password. Copy it again.");
+                    throw new Error(t.passwordWrong);
                 }
             },
         }]}>
             <Input.Password size="large" autoComplete="off" autoFocus/>
         </Form.Item>
         <Flex vertical gap={8}>
-            <Button type="primary" size="large" htmlType="submit" block>Check password</Button>
-            <Button type="link" onClick={onBack} block>Show the password again</Button>
+            <Button type="primary" size="large" htmlType="submit" block>{t.checkPassword}</Button>
+            <Button type="link" onClick={onBack} block>{t.showPasswordAgain}</Button>
         </Flex>
-    </Form>
-);
+    </Form>;
+}
 
 function DownloadStep({bundle}: { bundle: IssuedBundle }) {
     const [downloaded, setDownloaded] = useState(false);
+    const {t} = useTexts();
 
     return (
         <Flex vertical gap={20}>
-            <Typography.Text>
-                {downloaded
-                    ? "Open the downloaded file to install the certificate, and paste the password when asked for it."
-                    : "Download the file with your certificate and private key. It can't be downloaded again once you close this page."}
-            </Typography.Text>
+            <Typography.Text>{t.downloadHint}</Typography.Text>
             <Button type={downloaded ? "default" : "primary"} size="large" icon={<DownloadOutlined/>} block
                     onClick={() => {
                         downloadBundle(bundle);
                         setDownloaded(true);
                     }}>
-                {downloaded ? "Download again" : "Download certificate"}
+                {downloaded ? t.downloadAgain : t.download}
             </Button>
-            {downloaded && (
-                <Typography.Text type="secondary">
-                    If websites don't ask for the certificate after it has been installed, restart the browser or try a
-                    private (incognito) window.
-                </Typography.Text>
-            )}
+            {downloaded && <InstallGuide/>}
         </Flex>
     );
 }
 
 // what the address says after a sign-in that led nowhere
-const SIGN_IN_NOTICES: Partial<Record<string, string>> = {
-    expired: "Signing in took too long or was started in another browser. Try again.",
-    failed: "Signing in isn't possible at the moment. Try again in a few minutes.",
+const SIGN_IN_NOTICES: Partial<Record<string, "signInExpired" | "signInFailed">> = {
+    expired: "signInExpired",
+    failed: "signInFailed",
 };
 
 export default function Redeem() {
     const [stage, setStage] = useState<Stage>({name: "loading"});
     const [params, setParams] = useSearchParams();
     const [notice] = useState(() => SIGN_IN_NOTICES[params.get("sign-in") ?? ""] ?? null);
+    const {t} = useTexts();
     let content: ReactNode;
 
     const reload = async () => {
@@ -393,7 +395,7 @@ export default function Redeem() {
             content = <Skeleton active/>;
             break;
         case "code":
-            content = <CodeStep notice={notice} onDone={async (init) => {
+            content = <CodeStep notice={notice && t[notice]} onDone={async (init) => {
                 if (init.steps.length) {
                     await reload();
                 } else {
@@ -422,19 +424,15 @@ export default function Redeem() {
     }
 
     return (
-        <Layout style={{minHeight: "100%"}}>
-            <title>Get your certificate · TinyPKI</title>
-            <Flex vertical gap={24} style={{width: "min(560px, 100% - 32px)", margin: "0 auto", padding: "40px 0"}}>
-                <Flex justify="space-between" align="center"><Brand/><ThemeSwitch/></Flex>
-                <Card>
-                    <Flex vertical gap={24}>
-                        <Typography.Title level={3} style={{margin: 0}}>Get your certificate</Typography.Title>
-                        <Steps className="redeem-steps" size="small" current={STEP[stage.name]} titlePlacement="vertical" responsive={false}
-                               items={["Authentication", "Request", "Password", "Download"].map((title) => ({title}))}/>
-                        {content}
-                    </Flex>
-                </Card>
-            </Flex>
-        </Layout>
+        <PageFrame title={t.getYourCertificate} width={560}>
+            <Card>
+                <Flex vertical gap={24}>
+                    <Typography.Title level={3} style={{margin: 0}}>{t.getYourCertificate}</Typography.Title>
+                    <Steps className="redeem-steps" size="small" current={STEP[stage.name]} titlePlacement="vertical" responsive={false}
+                           items={t.steps.map((title) => ({title}))}/>
+                    {content}
+                </Flex>
+            </Card>
+        </PageFrame>
     );
 }

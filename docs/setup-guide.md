@@ -568,6 +568,10 @@ it, once, so send it in a way that you trust, or [require more than the code](#v
 downloads a `.p12` file with the certificate and its key, protected by a password that the page shows, and installs it in the system or
 the browser (Firefox has a store of its own). TinyPKI keeps neither the key nor the password.
 
+The portal is in English, Polish, German and French. It follows the browser's language, and has a menu to choose another one. After the
+download it shows how to install the file on the system that the person seems to use, and on others. The panel is in English only, and so
+are the messages with one-time codes.
+
 ### When a certificate expires
 
 Certificates of collaborators aren't renewed, neither by TinyPKI nor with Step CA's own API, and TinyPKI doesn't write to
