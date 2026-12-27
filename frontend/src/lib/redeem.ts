@@ -34,6 +34,7 @@ declare global {
  * tinypki-csr library: client-side CSR and PKCS#12 generator
  *
  * Source code: https://github.com/tinypki/tinypki-csr/releases/tag/v3.1.0
+ * Build attestation: https://github.com/tinypki/tinypki-csr/attestations/87445149
  */
 const LIBRARY_URL = "/vendor/tinypki-csr/v3.1.0/tinypki-csr.js";
 // two hashes, one for LF line endings and the other for CRLF
