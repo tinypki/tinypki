@@ -81,7 +81,7 @@ To prove that the domain is yours, TinyPKI adds a `TXT` record to it for a momen
 On the server:
 ```
 mkdir tinypki && cd tinypki
-curl -O https://raw.githubusercontent.com/tinypki/tinypki/v4.2.0/compose.yml
+curl -O https://raw.githubusercontent.com/tinypki/tinypki/v4.3.0/compose.yml
 install -m 600 /dev/null dns-credentials.env
 ```
 
@@ -95,7 +95,7 @@ OVH_CONSUMER_KEY=...
 
 And this into a new file `.env`:
 ```
-TINYPKI_VERSION=4.2.0
+TINYPKI_VERSION=4.3.0
 TINYPKI_CA_NAME=Example Ltd
 TINYPKI_HOSTNAME=pki.gw.example.com
 
