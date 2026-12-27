@@ -505,7 +505,7 @@ certificates are like. The one called `admin` is only for administrators, so cre
 | Access to this panel | "None" for everybody who isn't a [panel user](#panel-users) |
 | Operators can invite collaborators with it, Available without an invitation | who else can give out certificates: [operators](#panel-users), or collaborators [on their own](#certificates-without-an-invitation) |
 | Subject | whether you enter an e-mail address, a DNS name, or a common name and any alternative names. Access depends on the alternative names, at least one of which is required; the common name is only shown |
-| Key algorithm | ECDSA P-384 by default. RSA is for programs that don't know it |
+| Key algorithm | ECDSA P-384 by default. RSA is for programs that don't know it, and ML-DSA is [an experiment](#post-quantum-keys) |
 | Private key | generated in the browser, so that nobody else ever has it, or on the server, for browsers and devices that can't do that |
 | Invitation validity | how long the code can be used |
 | Default certificate validity | how long the certificate works; it can be changed for each invitation, up to the provisioner's limit (2 years for `tinypki`) |
@@ -525,6 +525,20 @@ certificate has expired, `admin-link` [lets you in again](#panel-users).
 So that people who all got their certificates on the same day don't all lose access on the same day, certificates that would be valid for
 30 days or longer are valid for up to 10% less: a random number of minutes is taken off each. This goes for every blueprint, unless
 "Shorten the validity by up to 10%, at random" is turned off in it, and also for a validity that is set in an invitation.
+
+### Post-quantum keys
+
+Blueprints can ask for ML-DSA keys (ML-DSA-44, 65 or 87), which a quantum computer couldn't forge signatures of. Treat them as an
+experiment. Both ways of generating the key, installing the file, and signing in to the panel and to services have been tested with
+Chrome 159 on Linux, and with nothing else. Expect other browsers, and phones in particular, to refuse to generate the key, to
+import the file or to use the certificate. A browser that can't generate the key says so before the invitation is used.
+
+* Keep an administrator's certificate with an ECDSA key.
+* The certificates are signed by the CA, whose own keys are ECDSA. Step CA can have ML-DSA ones too: add `--kty ML-DSA-65` to both
+  `step certificate create` commands when [replacing the CA's certificates](#replacing-the-cas-certificates). Then **everybody** needs
+  a browser that knows ML-DSA, also for the portal and for services.
+* They aren't what protects recorded traffic from being decrypted later. The key exchange does that, and it's already post-quantum
+  (X25519MLKEM768) in browsers that support it, with any certificate.
 
 ### Webhooks about expiring certificates
 

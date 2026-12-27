@@ -5,7 +5,7 @@ import {recall, remember} from "./storage";
 
 type KeyAlgorithm = (RsaHashedKeyGenParams & { saltLength: number })
     | (EcKeyGenParams & { hash: string })
-    | { name: "Ed25519" };
+    | { name: "Ed25519" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" };
 
 interface TinyPKICSR {
     exportKeyDERB64(key: CryptoKey): Promise<string>;
@@ -33,13 +33,12 @@ declare global {
 /*
  * tinypki-csr library: client-side CSR and PKCS#12 generator
  *
- * Source code: https://github.com/tinypki/tinypki-csr/releases/tag/v3.0.1
- * Build attestation: https://github.com/tinypki/tinypki-csr/attestations/87057978
+ * Source code: https://github.com/tinypki/tinypki-csr/releases/tag/v3.1.0
  */
-const LIBRARY_URL = "/vendor/tinypki-csr/v3.0.1/tinypki-csr.js";
+const LIBRARY_URL = "/vendor/tinypki-csr/v3.1.0/tinypki-csr.js";
 // two hashes, one for LF line endings and the other for CRLF
-const LIBRARY_INTEGRITY = "sha256-yyB8p/intPVfIQJdNTELg5TCfaJjZdMCGb3Pt64eUzU= "
-    + "sha256-8dmvFmFfJcef1AgyVCTpbPfX++Qgo/o5pMOHf5E3Mxg=";
+const LIBRARY_INTEGRITY = "sha256-gBCp1mK3uTwxgBoCmLOg3E146G0XvXtFfof3BYXIoME= "
+    + "sha256-0kBY7cgblzF96jaD8E1ICR22kNMPVpArQUGU2DsqCUk=";
 
 let library: Promise<TinyPKICSR> | null = null;
 
@@ -87,6 +86,9 @@ export function parseKeyAlgorithm(value: string): KeyAlgorithm {
         case "ECDSA":
             return {name, namedCurve: size, hash};
         case "Ed25519":
+        case "ML-DSA-44":
+        case "ML-DSA-65":
+        case "ML-DSA-87":
             return {name};
         default:
             throw new Error(`Unsupported key algorithm: ${value}`);
@@ -120,6 +122,20 @@ export function checkWebCrypto(): void {
 
     if (crypto.getRandomValues(new Uint8Array(16)).every((byte) => byte === 0)) {
         throw new Error("This browser's random number generator doesn't work.");
+    }
+}
+
+/** Older browsers don't have every algorithm, and many none of the post-quantum ones. */
+export async function generateKeys(algorithm: KeyAlgorithm): Promise<CryptoKeyPair> {
+    try {
+        return await crypto.subtle.generateKey(algorithm, true, ["sign", "verify"]) as CryptoKeyPair;
+    } catch (e) {
+        if ((e as Error).name === "NotSupportedError") {
+            throw new Error(`This browser can't generate the kind of key that is required (${algorithm.name}). `
+                + "Your invitation hasn't been used: open this page in another browser, such as a current version of Chrome.");
+        }
+
+        throw e;
     }
 }
 
@@ -173,7 +189,7 @@ async function redeemClientSide({token, requirements}: RedeemInit): Promise<Issu
 
     const lib = await loadLibrary();
     const algorithm = parseKeyAlgorithm(requirements.key_algorithm);
-    const keys = await crypto.subtle.generateKey(algorithm, true, ["sign", "verify"]) as CryptoKeyPair;
+    const keys = await generateKeys(algorithm);
     const privKeyDERB64 = await lib.exportKeyDERB64(keys.privateKey);
 
     const csr = await lib.generateCSR({

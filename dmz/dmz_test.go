@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -275,8 +276,12 @@ func TestCSR(t *testing.T) {
 	p521, _ := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
 	rsaKey, _ := rsa.GenerateKey(rand.Reader, 2048)
 	_, edKey, _ := ed25519.GenerateKey(rand.Reader)
+	mldsa44, _ := mldsa.GenerateKey(mldsa.MLDSA44())
+	mldsa65, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	mldsa87, _ := mldsa.GenerateKey(mldsa.MLDSA87())
 	for _, value := range []string{csr(t, p384, x509.ECDSAWithSHA384), csr(t, p521, x509.ECDSAWithSHA512), csr(t, rsaKey, x509.SHA256WithRSA),
-		csr(t, rsaKey, x509.SHA384WithRSAPSS), csr(t, edKey, x509.PureEd25519)} {
+		csr(t, rsaKey, x509.SHA384WithRSAPSS), csr(t, edKey, x509.PureEd25519),
+		csr(t, mldsa44, x509.MLDSA44), csr(t, mldsa65, x509.MLDSA65), csr(t, mldsa87, x509.MLDSA87)} {
 		// headers and text around it go away
 		if out, err := checkCSR("some text\n" + strings.ReplaceAll(value, "\n", "\r\n")); err != nil || out != value {
 			t.Errorf("%v\n%s", err, out)

@@ -227,6 +227,13 @@ function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSa
             <Form.Item name="key_algorithm" label="Key algorithm" rules={[{required: true}]}>
                 <Select showSearch options={algorithms.map((value) => ({value, label: value}))}/>
             </Form.Item>
+            <Form.Item noStyle dependencies={["key_algorithm"]}>
+                {({getFieldValue}) => getFieldValue("key_algorithm")?.startsWith("ML-DSA") && (
+                    <Alert type="warning" showIcon style={{marginBottom: 24}} title="Few browsers and systems can use this key so far"
+                           description={"ML-DSA is a post-quantum algorithm. It has been tested only with Chrome 159 on Linux. Try the "
+                               + "browsers and systems of your users before you invite them, and don't use it for your only administrator."}/>
+                )}
+            </Form.Item>
             <Form.Item name="keygen_flow" label="Private key" rules={[{required: true}]}>
                 <Radio.Group>
                     <Space orientation="vertical">
