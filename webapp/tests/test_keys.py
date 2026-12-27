@@ -1,8 +1,9 @@
+import subprocess
 from types import SimpleNamespace
 
 import pytest
 from cryptography import x509
-from cryptography.hazmat.primitives.serialization import pkcs12
+from cryptography.hazmat.primitives.serialization import load_pem_private_key, pkcs12
 
 from app.internal.exc import InvalidCSR
 from app.internal.issue_pkcs12 import make_pkcs12
@@ -21,7 +22,8 @@ def test_notation(spec):
 
 
 @pytest.mark.parametrize("spec", [
-    "", "RSA", "ECDSA", "ECDSA/P-256", "ECDSA/P-224/SHA-256", "ECDSA/P-256/SHA-1", "RSA-PSS/2048/MD5", "RSA-PSS/many/SHA-256", "Ed448"])
+    "", "RSA", "ECDSA", "ECDSA/P-256", "ECDSA/P-224/SHA-256", "ECDSA/P-256/SHA-1", "RSA-PSS/2048/MD5", "RSA-PSS/many/SHA-256", "Ed448",
+    "ML-DSA", "ML-DSA-66", "ML-DSA-65/SHA-256"])
 def test_unknown_notation(spec):
     with pytest.raises(ValueError):
         KeySpec.from_string(spec)
@@ -61,15 +63,37 @@ def test_csr_that_is_not_one():
         read_csr("nonsense")
 
 
-def test_pkcs12():
-    spec = KeySpec.from_string(DEFAULT_KEY_ALGORITHM)
+@pytest.mark.parametrize("algorithm", [DEFAULT_KEY_ALGORITHM, "RSA-PSS/2048/SHA-256", "Ed25519"])
+def test_pkcs12(algorithm):
+    spec = KeySpec.from_string(algorithm)
     key, ca = spec.generate_private_key(), make_certificate("CA")
     cert = make_certificate(CN, key=key)
     data = make_pkcs12(SimpleNamespace(cert=cert, chain=[cert, ca]), key, "password")
     loaded = pkcs12.load_pkcs12(data, b"password")
     assert loaded.cert.certificate == cert
-    assert ca in [c.certificate for c in loaded.additional_certs]
-    assert loaded.key.private_numbers() == key.private_numbers()
+    assert [c.certificate for c in loaded.additional_certs] == [ca]
+    assert loaded.key.public_key() == key.public_key()
 
     with pytest.raises(ValueError):
         pkcs12.load_pkcs12(data, b"another")
+
+
+@pytest.mark.parametrize("algorithm", ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"])
+def test_pkcs12_with_a_post_quantum_key(algorithm):
+    """Which cryptography can write, but not read yet."""
+    key, ca = KeySpec.from_string(algorithm).generate_private_key(), make_certificate("CA")
+    cert = make_certificate(CN, key=key)
+    data = make_pkcs12(SimpleNamespace(cert=cert, chain=[cert, ca]), key, "password")
+
+    def read(password: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["openssl", "pkcs12", "-provparam", "ml-dsa.output_formats=seed-only", "-legacy", "-nodes", "-info",
+             "-passin", f"pass:{password}"],
+            input=data, capture_output=True)
+
+    content = read("password")
+    assert load_pem_private_key(content.stdout, None).public_key() == key.public_key()
+    assert x509.load_pem_x509_certificates(content.stdout) == [cert, ca]
+    assert b"MAC: sha1" in content.stderr
+    assert b"pbeWithSHA1And3-KeyTripleDES-CBC, Iteration 50000" in content.stderr
+    assert read("another").returncode != 0

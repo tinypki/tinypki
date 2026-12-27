@@ -2,12 +2,13 @@
 from abc import ABC, abstractmethod
 
 from cryptography import x509
-from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, mldsa, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.hashes import SHA256, SHA384, SHA512, HashAlgorithm
-from cryptography.x509.oid import SignatureAlgorithmOID
+from cryptography.x509.oid import ObjectIdentifier, SignatureAlgorithmOID
 
-type PrivateKey = rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey | Ed25519PrivateKey
+type MLDSAPrivateKey = mldsa.MLDSA44PrivateKey | mldsa.MLDSA65PrivateKey | mldsa.MLDSA87PrivateKey
+type PrivateKey = rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey | Ed25519PrivateKey | MLDSAPrivateKey
 
 _HASHES: dict[str, type[SHA256 | SHA384 | SHA512]] = {"SHA-256": SHA256, "SHA-384": SHA384, "SHA-512": SHA512}
 
@@ -56,6 +57,8 @@ class KeySpec(ABC):
                 return ECDSAKeySpec(curve, hash_algorithm)
             case ["Ed25519"]:
                 return Ed25519KeySpec()
+            case ["ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" as algorithm]:
+                return MLDSAKeySpec(algorithm)
 
         raise ValueError(f"No such algorithm is supported: {spec}")
 
@@ -162,6 +165,34 @@ class Ed25519KeySpec(KeySpec):
         return {"algorithm": "Ed25519"}
 
 
+class MLDSAKeySpec(KeySpec):
+    """Post-quantum signatures (FIPS 204, RFC 9881)."""
+    _PARAMETER_SETS: dict[str, tuple[type[MLDSAPrivateKey], type, ObjectIdentifier]] = {
+        "ML-DSA-44": (mldsa.MLDSA44PrivateKey, mldsa.MLDSA44PublicKey, SignatureAlgorithmOID.ML_DSA_44),
+        "ML-DSA-65": (mldsa.MLDSA65PrivateKey, mldsa.MLDSA65PublicKey, SignatureAlgorithmOID.ML_DSA_65),
+        "ML-DSA-87": (mldsa.MLDSA87PrivateKey, mldsa.MLDSA87PublicKey, SignatureAlgorithmOID.ML_DSA_87),
+    }
+
+    def __init__(self, algorithm: str):
+        self.algorithm = algorithm
+        self._private_key_class, self._public_key_class, self._signature = _lookup(self._PARAMETER_SETS, algorithm)
+
+    def create_hash_instance(self) -> None:
+        return None
+
+    def generate_private_key(self) -> MLDSAPrivateKey:
+        return self._private_key_class.generate()
+
+    def verify_csr(self, csr: x509.CertificateSigningRequest) -> None:
+        _expect("signature algorithm", csr.signature_algorithm_oid, self._signature)
+
+        if not isinstance(csr.public_key(), self._public_key_class):
+            raise ValueError(f"The key in the CSR isn't an {self.algorithm} one.")
+
+    def to_dict(self) -> dict:
+        return {"algorithm": self.algorithm}
+
+
 # in the order in which the panel offers them
 SUPPORTED_KEY_ALGORITHMS = [
     # Common; the first one is the default
@@ -186,5 +217,10 @@ SUPPORTED_KEY_ALGORITHMS = [
 
     # Ed25519
     "Ed25519",
+
+    # Post-quantum, which only few browsers and systems can use so far
+    "ML-DSA-44",
+    "ML-DSA-65",
+    "ML-DSA-87",
 ]
 DEFAULT_KEY_ALGORITHM = SUPPORTED_KEY_ALGORITHMS[0]

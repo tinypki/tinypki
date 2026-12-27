@@ -497,6 +497,22 @@ class Bundle(Scenario):
             init = self.https.json("POST", "/public/api/redeem/init", body={"redeem_code": inv["redeem_code"]})
             check(bool(self.https.json("POST", "/public/api/redeem/server-side", body={"token": init["token"]})["pkcs12B64"]), algorithm)
 
+    @step("every kind of key gets through the portal")
+    def keys_of_browsers(self) -> None:
+        """OpenSSL on the host may be too old for some of them, so the webapp makes the CSRs."""
+        for kind in ("ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "Ed25519", "RSA-PSS"):
+            algorithm, name = f"{kind}/2048/SHA-256" if kind == "RSA-PSS" else kind, f"dns:{kind.lower()}.browsers.lan"
+            blueprint = f"browser-{kind}"
+            self.https.json("POST", "/api/blueprints", cert=self.adm, expect=201, body={
+                "name": blueprint, "provisioner_name": "tinypki", "subject_mode": "DEFAULT", "key_algorithm": algorithm, "keygen_flow": "CLIENT_SIDE"})
+            inv = self.https.json("POST", f"/api/invitations/{blueprint}", cert=self.adm, body={
+                "subject_mode": "DEFAULT", "req_default": {"subject_common_name": "", "subject_alt_names": [name]}})
+            csr = self.dc("exec", "-T", "webapp", "python3", "-c", "import sys; from app.internal.key_spec import KeySpec; from app.stepapi.sign import CSR; "
+                          "c = CSR(None, [sys.argv[2]]); c.generate(KeySpec.from_string(sys.argv[1])); print(c.csr_pem)", algorithm, name).stdout
+            init = self.https.json("POST", "/public/api/redeem/init", body={"redeem_code": inv["redeem_code"]})
+            chain = self.https.json("POST", "/public/api/redeem/client-side", body={"token": init["token"], "csr": csr})["certChain"]
+            check(chain.count("BEGIN CERTIFICATE") >= 2, f"{algorithm}: {chain}")
+
     def ca(self, method: str, path: str = "", expect: int = 200, **body):
         """The API for Step CA's configuration, as the administrator."""
         return self.https.json(method, f"/api/step-ca{path}", cert=self.adm, expect=expect, **({"body": body} if body else {}))

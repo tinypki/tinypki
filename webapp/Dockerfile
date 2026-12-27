@@ -21,6 +21,8 @@ RUN python3 -c 'import tomllib; print(*tomllib.load(open("pyproject.toml", "rb")
 
 # Only for the checks (see docs/local-development.md): not a part of the image
 FROM packages AS checks
+# reads the files that the tests make
+RUN apk add --no-cache openssl
 COPY requirements-dev.txt ./
 RUN pip --python /opt/venv/bin/python3 install --no-cache-dir --require-hashes --only-binary :all: -r requirements-dev.txt
 ENV PATH=/opt/venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1 RUFF_NO_CACHE=true MYPY_CACHE_DIR=/tmp/mypy

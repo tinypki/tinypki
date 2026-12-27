@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
@@ -87,7 +88,7 @@ func checkCSR(value string) (string, error) {
 		if key.E != 65537 {
 			return "", errors.New("The public exponent of the CSR's key must be 65537.")
 		}
-	case *ecdsa.PublicKey, ed25519.PublicKey:
+	case *ecdsa.PublicKey, ed25519.PublicKey, *mldsa.PublicKey:
 	default:
 		return "", errors.New("The CSR's key is of an unsupported type.")
 	}
@@ -95,7 +96,8 @@ func checkCSR(value string) (string, error) {
 	switch csr.SignatureAlgorithm {
 	case x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA,
 		x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS,
-		x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512, x509.PureEd25519:
+		x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512, x509.PureEd25519,
+		x509.MLDSA44, x509.MLDSA65, x509.MLDSA87:
 	default:
 		return "", errors.New("The CSR is signed with an unsupported algorithm.")
 	}

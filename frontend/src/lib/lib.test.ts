@@ -6,7 +6,7 @@ import {certificateStatus, certificateTitle, fileName, flatten, invitationStatus
 import {formatDuration, parseDuration, splitDuration} from "./duration";
 import {EMAIL_DOMAIN, fromSelfServiceForm, PRESETS, toSelfServiceForm, usernameSan} from "./identityProviders";
 import {describeRule, fromRuleForm, toRuleForm, toServiceSettings} from "./gateway";
-import {generatePKCS12Password, normalizeRedeemCode, parseKeyAlgorithm} from "./redeem";
+import {generateKeys, generatePKCS12Password, normalizeRedeemCode, parseKeyAlgorithm} from "./redeem";
 import {sanProblem} from "./san";
 import {recall, remember} from "./storage";
 import {
@@ -87,8 +87,16 @@ describe("redeeming", () => {
         expect(parseKeyAlgorithm("RSA-PSS/3072/SHA-384")).toMatchObject(
             {name: "RSA-PSS", modulusLength: 3072, hash: "SHA-384", saltLength: 48});
         expect(parseKeyAlgorithm("Ed25519")).toEqual({name: "Ed25519"});
+        expect(parseKeyAlgorithm("ML-DSA-65")).toEqual({name: "ML-DSA-65"});
         expect(() => parseKeyAlgorithm("DSA/1024")).toThrow();
         expect(() => parseKeyAlgorithm("RSA-PSS/2048/MD5")).toThrow();
+    });
+
+    it("says when the browser doesn't have the algorithm", async () => {
+        expect((await generateKeys({name: "Ed25519"})).privateKey.type).toBe("private");
+        vi.stubGlobal("crypto", {subtle: {generateKey: () => Promise.reject(new DOMException("", "NotSupportedError"))}});
+        await expect(generateKeys({name: "ML-DSA-65"})).rejects.toThrow("another browser");
+        vi.unstubAllGlobals();
     });
 
     it("normalizes codes", () => {

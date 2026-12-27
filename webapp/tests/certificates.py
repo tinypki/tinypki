@@ -3,15 +3,16 @@ from datetime import datetime, timedelta, timezone
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509.oid import NameOID
 
+from app.internal.key_spec import PrivateKey
 from app.internal.san_utils import map_san
 
 
 def make_certificate(cn: str = "Test", sans: tuple[str, ...] = (), *extensions: tuple[x509.ExtensionType, bool],
-                     key: ec.EllipticCurvePrivateKey | None = None) -> x509.Certificate:
+                     key: PrivateKey | None = None) -> x509.Certificate:
     """Self-signed. Extensions are given with whether they are critical."""
     key = key or ec.generate_private_key(ec.SECP256R1())
     now = datetime.now(timezone.utc)
@@ -26,7 +27,7 @@ def make_certificate(cn: str = "Test", sans: tuple[str, ...] = (), *extensions: 
     for extension, critical in extensions:
         builder = builder.add_extension(extension, critical=critical)
 
-    return builder.sign(key, hashes.SHA256())
+    return builder.sign(key, hashes.SHA256() if isinstance(key, (ec.EllipticCurvePrivateKey, rsa.RSAPrivateKey)) else None)
 
 
 def pem(cert: x509.Certificate) -> str:

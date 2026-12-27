@@ -1,5 +1,6 @@
 import os
 
+from cryptography.hazmat.bindings._rust import pkcs12 as unchecked_pkcs12
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.serialization import PrivateFormat, pkcs12
 
@@ -17,10 +18,13 @@ def make_pkcs12(signed: SignedCertificate, private_key: PrivateKey, password: st
         .build(password.encode("utf-8"))
     )
 
-    return pkcs12.serialize_key_and_certificates(
+    # What pkcs12.serialize_key_and_certificates() calls after checking the type of the key. It can write any, but the check doesn't
+    # let ML-DSA through (cryptography 51): use the public function once it does
+    return unchecked_pkcs12.serialize_key_and_certificates(
         name=os.urandom(8).hex().encode("ascii"),
-        key=private_key,
+        key=private_key,  # type: ignore[arg-type]
         cert=signed.cert,
-        cas=signed.chain,
+        # the first one is the certificate itself
+        cas=signed.chain[1:],
         encryption_algorithm=encryption,
     )
