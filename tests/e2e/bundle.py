@@ -69,7 +69,7 @@ class Bundle(Scenario):
 
     @step("start from scratch")
     def start(self) -> None:
-        self.dc("up", "-d", *self.build, "--wait", timeout=1800)
+        self.dc("up", "-d", "--wait", timeout=1800)
         ps = self.dc("ps", "-a", "--format", "json").stdout
         states = {json.loads(line)["Service"]: json.loads(line)["State"] for line in ps.splitlines() if line}
         check(states.get("bootstrap") == "exited" and

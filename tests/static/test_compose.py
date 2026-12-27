@@ -25,7 +25,7 @@ _ADDRESSES = {"STEPCA_URL", "STEPCA_FINGERPRINT", "STEPCA_DATABASE_URL", "STEPCA
 
 DIFFERENT = {
     # how PostgreSQL gets its scripts
-    "x-script",
+    "configs", "x-script",
     # started differently, from the ground up
     "services.bootstrap",
     "services.secrets.command",

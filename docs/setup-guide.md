@@ -8,7 +8,7 @@
 
 ## Configuration
 
-The bundle is `compose.yml`, and `postgres/init.sql` next to it, which creates the databases on the first start. Its settings are in `.env` next to it; two of them matter from the start:
+The whole bundle is a single `compose.yml`. Its settings are in `.env` next to it; two of them matter from the start:
 ```
 TINYPKI_HOSTNAME=pki.example.lan
 TINYPKI_CA_NAME=Example Ltd
@@ -863,7 +863,7 @@ With the database of such a version, `webapp` doesn't start, and says `Can't loc
 
 1. [Make a backup](#backup-and-restore). There is no way back to an older version other than restoring one.
 2. Read what the [new version](https://github.com/tinypki/tinypki/releases) changes.
-3. Replace `compose.yml` and the files that you have in `postgres/` with those of the new version, and set `TINYPKI_VERSION` in `.env` to the same version. `.env` and
+3. Replace `compose.yml`, and the scripts in `postgres/` if you have them, with those of the new version, and set `TINYPKI_VERSION` in `.env` to the same version. `.env` and
    `compose.override.yml` stay otherwise as they are.
 4. Run
    ```

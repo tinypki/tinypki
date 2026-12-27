@@ -92,7 +92,7 @@ class Attach(Scenario):
 
     @step("start TinyPKI, existing certificates are indexed")
     def existing_certificates_are_indexed(self) -> None:
-        self.dc("up", "-d", *self.build, "--wait", "webapp", timeout=1800)
+        self.dc("up", "-d", "--wait", "webapp", timeout=1800)
         out = wait_until(lambda: (lambda o: o if "Index: x509_certs 1/1" in o or "x509_certs 1/1" in o else None)(
             self.dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", check_rc=False).stdout),
             "the existing certificate to be indexed", timeout=60)

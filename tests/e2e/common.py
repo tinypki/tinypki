@@ -353,9 +353,8 @@ class Scenario:
 
     def __init__(self, args, workdir: str, project: str, env: dict, *, override: str | None = None, attach: bool = False):
         self.workdir, self.keep = workdir, args.keep
-        self.build = ["--build"] if args.build else []
         name = "compose.attach" if attach else "compose"
-        files = [f"{name}.yml", *([f"{name}.build.yml"] if args.build else [])]
+        files = [f"{name}.yml"]
 
         if override:
             files.append(os.path.join(workdir, f"{project}.override.yml"))

@@ -77,8 +77,9 @@ which starts the Caddy of the official image. The steps that they share are in `
 `wildcard/` is no reverse proxy: it starts lego, which obtains certificates for two of them, and it shares the checks of the settings.
 
 **They have to stay easy to [audit](audit.md)**, for people and for programs: a Caddyfile is complete, even if a few lines are the same in
-another one; `main.go` says from top to bottom what happens; and the compose files only describe the deployment. They contain no scripts: PostgreSQL's are in
-`postgres/`, and mounted read-only.
+another one; `main.go` says from top to bottom what happens; and the compose files only describe the deployment. They contain no scripts: the ones for
+backups are in `postgres/`, and mounted read-only. The exception is the SQL that creates the databases, so that an installation needs
+only `compose.yml`.
 
 ## Dependencies
 

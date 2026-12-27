@@ -46,7 +46,6 @@ certificate. This is the shortest way to a running instance:
 
 ```
 curl -O https://raw.githubusercontent.com/tinypki/tinypki/v5.0.0/compose.yml
-curl --create-dirs -o postgres/init.sql https://raw.githubusercontent.com/tinypki/tinypki/v5.0.0/postgres/init.sql
 echo "TINYPKI_VERSION=5.0.0" > .env
 echo "TINYPKI_HOSTNAME=pki.example.lan" >> .env
 echo "TINYPKI_CA_NAME=Example Ltd" >> .env

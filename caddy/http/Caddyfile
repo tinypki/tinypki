@@ -14,15 +14,9 @@
 }
 (challenge-http-01) {
 	# the reverse proxies listen on port 80 only while they wait for the CA
-	@portal {
-		host {$TINYPKI_HOSTNAME}
-		path_regexp ^/\.well-known/acme-challenge/[A-Za-z0-9_-]+$
-	}
-	handle @portal {
-		reverse_proxy caddy-portal:80
-	}
-	@services path_regexp ^/\.well-known/acme-challenge/[A-Za-z0-9_-]+$
-	handle @services {
+	handle /.well-known/acme-challenge/* {
+		@portal host {$TINYPKI_HOSTNAME}
+		reverse_proxy @portal caddy-portal:80
 		reverse_proxy gateway:80
 	}
 }
@@ -34,7 +28,7 @@ http:// {
 	@crl {
 		method GET
 		host {$TINYPKI_HOSTNAME}
-		path_regexp ^/public/api/crl$
+		path /public/api/crl
 	}
 	handle @crl {
 		reverse_proxy dmz:8080 {

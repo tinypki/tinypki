@@ -60,11 +60,11 @@ class Wildcard(Scenario):
 
     @step("the portal's certificate with dns-01")
     def portal_certificate(self) -> None:
-        self.dc("up", "-d", *self.build, "dns-mock", timeout=1800)
+        self.dc("up", "-d", "dns-mock", timeout=1800)
         address = run(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
                        self.dc("ps", "-q", "dns-mock").stdout.strip()]).stdout.strip()
         self.dc.env["MOCK_DNS"] = address
-        self.dc("up", "-d", *self.build, "--wait", "caddy-admin", timeout=1800)
+        self.dc("up", "-d", "--wait", "caddy-admin", timeout=1800)
         self.dc("exec", "-T", "ca", "step", "ca", "provisioner", "add", "public", "--type", "ACME", "--admin-subject", "step",
                 "--admin-provisioner", "admin", "--admin-password-file", "/run/secrets/ca/password",
                 "--ca-url", "https://localhost:9000", "--root", "/home/step/certs/root_ca.crt")

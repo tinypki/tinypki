@@ -25,7 +25,7 @@ import traceback
 from access import Access
 from attach import Attach
 from bundle import Bundle
-from common import Scenario, log
+from common import Scenario, log, run
 from wildcard import Wildcard
 
 SCENARIOS: dict[str, type[Scenario]] = {"bundle": Bundle, "attach": Attach, "access": Access, "wildcard": Wildcard}
@@ -47,11 +47,14 @@ def main() -> int:
     failed = False
 
     try:
+        if args.build:
+            # all of them at once, also of services that only some scenarios have. Later builds would recreate running containers
+            log("--- building the images")
+            run(["docker", "compose", "-f", "compose.yml", "-f", "compose.build.yml", "--profile", "*", "build"], timeout=1800)
+
         for name, scenario in SCENARIOS.items():
             if args.only in (None, name):
                 scenario(args, workdir).run()
-                # the first one has built the images
-                args.build = False
     except Exception:
         failed = True
         traceback.print_exc()

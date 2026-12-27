@@ -160,7 +160,7 @@ class Access(Scenario):
 
     @step("name of the CA, Caddy's certificate from TINYPKI_PUBLIC_ACME")
     def ca_name_and_public_acme(self) -> None:
-        self.dc("up", "-d", *self.build, "--wait", "caddy-admin", timeout=1800)
+        self.dc("up", "-d", "--wait", "caddy-admin", timeout=1800)
         self.dc("exec", "-T", "ca", "step", "ca", "provisioner", "add", "public", "--type", "ACME", "--admin-subject", "step",
                 "--admin-provisioner", "admin", "--admin-password-file", "/run/secrets/ca/password",
                 "--ca-url", "https://localhost:9000", "--root", "/home/step/certs/root_ca.crt")

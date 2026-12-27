@@ -82,7 +82,6 @@ On the server:
 ```
 mkdir tinypki && cd tinypki
 curl -O https://raw.githubusercontent.com/tinypki/tinypki/v5.0.0/compose.yml
-curl --create-dirs -o postgres/init.sql https://raw.githubusercontent.com/tinypki/tinypki/v5.0.0/postgres/init.sql
 install -m 600 /dev/null dns-credentials.env
 ```
 
