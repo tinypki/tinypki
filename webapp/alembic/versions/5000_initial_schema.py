@@ -1,11 +1,11 @@
-"""initial schema (TinyPKI 4.0)
+"""initial schema (TinyPKI 5.0)
 
-There are no migrations from versions 1 to 3. They had revisions 0001 to 0011, so the numbers start at 4000: Alembic then refuses
-one of their databases, instead of taking it for this schema.
+There are no migrations from versions 1 to 4. They had revisions 0001 to 0011 and 4000 to 4002, so the numbers start at 5000: Alembic
+then refuses one of their databases, instead of taking it for this schema.
 
-Revision ID: 4000
+Revision ID: 5000
 Revises:
-Create Date: 2026-12-26
+Create Date: 2026-12-27
 
 """
 from typing import Sequence, Union
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '4000'
+revision: str = '5000'
 down_revision: Union[str, Sequence[str], None] = None
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
@@ -110,6 +110,8 @@ def upgrade() -> None:
         sa.Column('grants_role', sa.String(16)),
         sa.Column('available_to_operators', sa.Boolean(), server_default='false', nullable=False),
         sa.Column('self_service', sa.JSON()),
+        sa.Column('spread_expiry', sa.Boolean(), server_default='true', nullable=False),
+        sa.Column('expiry_webhook', sa.JSON(none_as_null=True)),
     )
     op.create_index('ix_tinyblueprint_provisioner_name', 'tinyblueprint', ['provisioner_name'])
 
@@ -231,10 +233,32 @@ def upgrade() -> None:
         sa.UniqueConstraint('hostname', name='uq_service_hostname'),
     )
 
+    # --- what happened, and what somebody was told ---
+    op.create_table(
+        'auditevent',
+        sa.Column('id', sa.BigInteger(), primary_key=True),
+        sa.Column('time', sa.DateTime(), nullable=False),
+        sa.Column('event', sa.String(), nullable=False),
+        sa.Column('by', sa.String()),
+        sa.Column('client', sa.String()),
+        sa.Column('request_id', sa.String()),
+        sa.Column('details', sa.JSON(), nullable=False),
+    )
+    op.create_index('ix_auditevent_time', 'auditevent', ['time'])
+
+    op.create_table(
+        'expirynotice',
+        sa.Column('webhook', sa.String(), primary_key=True),
+        sa.Column('fingerprint_sha256', sa.String(), primary_key=True),
+        sa.Column('before_seconds', sa.BigInteger(), nullable=False),
+        sa.Column('expires_at', sa.DateTime(), nullable=False),
+    )
+
 
 def downgrade() -> None:
-    for table in ('service', 'accessgroup', 'verificationcode', 'enrollment', 'tinyinvitation', 'account', 'identityprovider',
-                  'tinyblueprint', 'tinyjwkprovisioner', 'admin', 'setting', 'index_error', 'revocation', 'certificate'):
+    for table in ('expirynotice', 'auditevent', 'service', 'accessgroup', 'verificationcode', 'enrollment', 'tinyinvitation', 'account',
+                  'identityprovider', 'tinyblueprint', 'tinyjwkprovisioner', 'admin', 'setting', 'index_error', 'revocation',
+                  'certificate'):
         op.drop_table(table)
 
     for enum in ('invitationstatus', 'subjectmode', 'keygenflow'):

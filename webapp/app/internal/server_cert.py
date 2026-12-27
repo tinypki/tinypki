@@ -87,7 +87,8 @@ def _provisioner() -> dict:
 def _write(directory: str, content: bytes, file_name: str) -> None:
     tmp = os.path.join(directory, f".{file_name}.tmp")
 
-    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+    # the reverse proxies run as other users, in the webapp's group
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640), "wb") as f:
         f.write(content)
 
     os.replace(tmp, os.path.join(directory, file_name))

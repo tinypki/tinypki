@@ -20,7 +20,7 @@ from the hostname. The panel has [an address of its own](#panel-and-extranet). T
 |---|---|---|
 | `TINYPKI_HOSTNAME` | `tinypki.localhost` | see [Hostname](#hostname) |
 | `TINYPKI_ADMIN_HOSTNAME`, `TINYPKI_ADMIN_BIND`, `TINYPKI_ADMIN_PORT` | `admin.tinypki.localhost`, `127.0.0.1`, `14443` | see [Panel and extranet](#panel-and-extranet) |
-| `TINYPKI_VERSION` | `4` | the version of the images, see [Updating](#updating) |
+| `TINYPKI_VERSION` | `5` | the version of the images, see [Updating](#updating) |
 | `TINYPKI_CA_NAME` | `TinyPKI` | see [Name of the CA](#name-of-the-ca) |
 | `TINYPKI_SERVICES_PORT`, `TINYPKI_PORTAL_PORT`, `TINYPKI_HTTP_PORT`, `TINYPKI_SERVICES_BIND`, `TINYPKI_PORTAL_BIND` | `443`, `8443`, `80` | see [Ports](#ports) |
 | `TINYPKI_CRL_URL` | `http://TINYPKI_HOSTNAME/public/api/crl` | see [CRL](#crl) |
@@ -118,6 +118,8 @@ ACME through. The attach mode has neither the `database` network nor `acme`, and
 through `default`.
 
 All of them run without Linux capabilities, except for the few that the compose file names for a service, and can't gain any.
+The reverse proxies have none at all, and don't run as root: the setting `net.ipv4.ip_unprivileged_port_start` of their containers lets
+them use the ports 80 and 443. Docker refuses it together with `network_mode: host`.
 `webapp`, `ca`, `frontend`, `dmz`, `acme`, `bootstrap` and `secrets` also have a read-only file system, apart from their volumes and
 `/tmp`; Compose can't do that for services that get their configuration from the compose file. If you add a service or a
 `compose.override.yml`, connect it to the networks it needs: the database isn't in `default`.
@@ -316,7 +318,8 @@ TinyPKI opens up to 56 connections to PostgreSQL altogether, which matters if it
 
 The containers' logs are limited to 100 MB each (500 MB for `gateway`, which logs [every request to a service](services.md#who-did-what)), so that nobody can fill the disk. The oldest lines are deleted first. So that a flood of
 requests doesn't push out everything else, `webapp` logs at most 60 requests a minute from one address and 600 altogether among those
-that anybody can send, and once a minute says how many more there were. `/public/healthz` isn't logged.
+that anybody can send, and once a minute says how many more there were. `/public/healthz` isn't logged. `dmz` has the same limits for what it logs about requests, apart for the
+portal and for the gateway.
 
 What has to be known later is also in TinyPKI's database, where no stranger can push it out:
 
@@ -345,7 +348,9 @@ TinyPKI's database and may only read the three Step CA tables it indexes.
 > Back up the `secrets` volume together with the `pgdata` and `step` volumes. Losing the master secret makes
 > the provisioner keys stored in TinyPKI unreadable.
 
-The `webapp` runs as an unprivileged user (uid 10001), which owns its secrets.
+The `webapp` runs as an unprivileged user (uid 10001), which owns its secrets. So do the reverse proxies, each as a user of its own:
+`caddy-admin` (10003), `caddy-portal` (10004), `gateway` (10005) and `caddy-http` (10006). The first three are in the group 10001, which can
+read the certificates that TinyPKI issues for them. A file that you mount into one of them has to be readable for its user.
 
 To run TinyPKI outside of the bundle, see the variables documented in `webapp/app/config.py`
 (`TINYPKI_SECRET`, `TINYPKI_DATABASE_URL`, `STEPCA_URL`, `STEPCA_DATABASE_URL`, ...); every variable may also be
@@ -357,17 +362,17 @@ The images are built by [the project's GitHub workflow](../.github/workflows/ci.
 of them comes from: the repository, the commit and the workflow. To check it with the [GitHub CLI](https://cli.github.com):
 
 ```
-gh attestation verify oci://ghcr.io/tinypki/tinypki:4.3.0 --repo tinypki/tinypki
+gh attestation verify oci://ghcr.io/tinypki/tinypki:5.0.0 --repo tinypki/tinypki
 ```
 
 The same goes for `tinypki-frontend`, `tinypki-dmz` and `tinypki-ca`. What an image consists of (SBOM), and how it was built, is stored with it:
 
 ```
-docker buildx imagetools inspect ghcr.io/tinypki/tinypki:4.3.0 --format '{{json .SBOM}}'
-docker buildx imagetools inspect ghcr.io/tinypki/tinypki:4.3.0 --format '{{json .Provenance}}'
+docker buildx imagetools inspect ghcr.io/tinypki/tinypki:5.0.0 --format '{{json .SBOM}}'
+docker buildx imagetools inspect ghcr.io/tinypki/tinypki:5.0.0 --format '{{json .Provenance}}'
 ```
 
-Without `TINYPKI_VERSION` in `.env`, the images are the newest ones of version 4 (`4`). Set it to a version (e.g. `4.3.0`), and
+Without `TINYPKI_VERSION` in `.env`, the images are the newest ones of version 5 (`5`). Set it to a version (e.g. `5.0.0`), and
 change it when you have checked the new one, see [Updating](#updating). The images of PostgreSQL, Caddy and lego are pinned by
 their digests in the compose file.
 
@@ -804,7 +809,8 @@ With `--deep` it also authenticates to Step CA's admin API as TinyPKI (issuing a
 
 ## Updating
 
-Versions 4.x can be updated to newer versions 4.x. There is no way to update from versions 1 to 3: install version 4 anew.
+Versions 5.x can be updated to newer versions 5.x. There is no way to update from versions 1 to 4, or to restore their backups: install
+version 5 anew, with empty volumes.
 With the database of such a version, `webapp` doesn't start, and says `Can't locate revision identified by ...` in its log.
 
 1. [Make a backup](#backup-and-restore). There is no way back to an older version other than restoring one.
@@ -820,36 +826,9 @@ With the database of such a version, `webapp` doesn't start, and says `Can't loc
 
 In the [attach mode](attach.md) it's the same with `compose.attach.yml`, and with [its own backup](attach.md#backups).
 
-The project is still young. Within version 4, these are meant to keep working: the settings in `.env`, the data, the backups, the
-addresses in certificates and the headers that [services](services.md) get (with one exception, [below](#from-40-to-41)). The panel's API and the inside of `compose.yml`, such as
+The project is still young. Within version 5, these are meant to keep working: the settings in `.env`, the data, the backups, the
+addresses in certificates and the headers that [services](services.md) get. The panel's API and the inside of `compose.yml`, such as
 the names of services and networks, may change with every version.
-
-### From 4.0 to 4.1
-
-Since version 4.1, only the alternative names of a certificate say whose it is. The common name used to count too, so a username or a
-full name could pass for somebody's e-mail address. If you don't use common names, nothing changes. Otherwise:
-
-* Panel users, collaborators of services and conditions of access groups that are given by the common name don't match any more. Name the
-  e-mail address or the DNS name in the certificate instead. **Do so before the update for your own certificate**: an administrator whose
-  identity is only their common name can't sign in afterwards. If nobody can, make a new invitation with
-  `docker compose exec webapp python -m app.cli admin-link <name>`.
-* `Remote-User` is the first e-mail address, or else the first DNS name. Services that sign users in with it may take somebody with
-  another common name for a new user: rename the accounts there first.
-* Blueprints for self-service that have only a common name give no certificates until you add an alternative name, and invitations with
-  only a common name can't be redeemed.
-
-Certificates that TinyPKI issued through its own provisioner, `tinypki`, can't be renewed with Step CA (`step ca renew`) any more; TinyPKI turns
-this off when it starts. Before, whoever could connect to Step CA could go on using a renewed copy after their account was blocked. Devices
-that renew themselves need an [ACME provisioner](#acme-for-servers), or a new invitation in time.
-
-`doctor` lists the names, blueprints and invitations that this concerns, and valid certificates that were probably renewed: **revoke the ones that
-shouldn't work**.
-
-### From 4.2 to 4.3
-
-New certificates for 30 days or longer are valid for up to 10% less than their blueprint says, at random, so that they
-[don't all expire on the same day](#when-a-certificate-expires). This goes for existing blueprints too. If something counts on the exact validity, turn it
-off in the blueprint. Certificates issued before don't change.
 
 ## Backup and restore
 
@@ -858,8 +837,8 @@ mkdir -p backups
 docker compose run --rm backup
 ```
 writes `backups/tinypki-<time>.tar` with dumps of both databases and the `secrets` and `step` volumes. It contains
-every secret of the installation (including Step CA's keys and password): store it accordingly. Create the
-`backups` directory yourself, so that the files belong to your user.
+every secret of the installation (including Step CA's keys and password), and isn't encrypted: don't copy it anywhere as it is, but
+[with restic](#encrypted-backups-with-restic). Create the `backups` directory yourself, so that the files belong to your user.
 
 To restore, on a new host or after discarding the current installation (`docker compose down -v`, irreversible):
 ```
@@ -875,6 +854,44 @@ docker compose up -d
 >   more, and make backups regularly, for example every night with `cron`.
 
 Certificates of the portal and the services aren't in the backup either; TinyPKI and Caddy obtain new ones on start.
+
+### Encrypted backups with restic
+
+We recommend [restic](https://restic.net) for keeping backups on another machine or in a cloud: it encrypts everything before it leaves the
+server, and removes old backups. Choose where they go, and make a long random password. For example, with SFTP:
+```
+export RESTIC_REPOSITORY=sftp:backup@nas.example.lan:/srv/tinypki
+export RESTIC_PASSWORD_FILE=$HOME/.tinypki-restic-password
+(umask 077; openssl rand -base64 32 > "$RESTIC_PASSWORD_FILE")
+restic init
+```
+
+> [!CAUTION]
+> Keep a copy of this password somewhere else, for example in a password manager. If it's only on the server, the backups are lost
+> together with it: nobody can decrypt them without the password.
+
+Then, in the directory with `compose.yml`, with the same two variables, for example every night with `cron`:
+```
+docker compose run --rm -T backup &&
+  restic backup --tag tinypki backups .env compose.yml &&
+  rm backups/tinypki-*.tar &&
+  restic forget --tag tinypki --group-by tags --keep-daily 7 --keep-weekly 5 --keep-monthly 12 --prune
+```
+Add `compose.override.yml` and `dns-credentials.env` to the second line if you have them. The unencrypted file is deleted once restic has
+stored it, and stays if that fails.
+
+To restore on a new host, set the two variables, with the password from your copy, and run in an empty directory:
+```
+restic restore latest --tag tinypki --target .
+docker compose run --rm restore "$(basename backups/tinypki-*.tar)"
+docker compose up -d
+rm backups/tinypki-*.tar
+```
+Try this before you need it, and run `restic check` from time to time.
+
+The server knows the password and can write to the repository, so whoever takes it over can read the backups and delete them. Against
+the latter, use storage that the server can only add to, such as restic's
+[REST server](https://github.com/restic/rest-server) with `--append-only`, and run `restic forget` on another machine.
 
 ## CA certificates
 

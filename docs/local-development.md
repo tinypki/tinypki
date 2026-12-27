@@ -124,5 +124,9 @@ python3 tests/e2e/e2e.py --only attach # or bundle, access, wildcard; two can ru
 python3 tests/e2e/e2e.py --keep       # keep the containers on failure
 ```
 
-CI (`.github/workflows/ci.yml`) runs the checks and these tests on pull requests, pushes to `master` and version tags. Pushes to `master`
-then publish the images as `edge` and `sha-<commit>`; tags `vX.Y.Z` publish `X.Y.Z`, `X.Y`, `X` and `latest` (linux/amd64 and linux/arm64).
+CI (`.github/workflows/ci.yml`) runs the checks and these tests on pull requests, pushes to `master` and GitHub releases. Pushes to
+`master` then publish the images (linux/amd64 and linux/arm64) as `edge` and `sha-<commit>`. A release with the tag `vX.Y.Z` publishes
+`X.Y.Z`, `X.Y`, `X` and `latest`, besides `sha-<commit>`. The tag alone publishes nothing.
+
+To try the release itself, publish a release candidate first, for example `v5.0.0-rc1`, and mark it as a pre-release on GitHub. It
+publishes only `5.0.0-rc1` and `sha-<commit>`, so nobody gets it without asking for it.

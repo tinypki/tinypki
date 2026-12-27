@@ -122,4 +122,5 @@ docker compose -f compose.attach.yml exec webapp python -m app.cli doctor
 ## Backups
 
 Back up the `secrets` volume (TinyPKI's master secret) and the `tinypki` database together with your existing
-Step CA backups. Without the master secret the provisioner key stored in TinyPKI can't be decrypted.
+Step CA backups. Without the master secret the provisioner key stored in TinyPKI can't be decrypted. These backups contain secrets, so
+encrypt them, for example [with restic](setup-guide.md#encrypted-backups-with-restic).

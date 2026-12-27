@@ -53,7 +53,7 @@ MOCK_HOST = "mock.e2e.test"
 MOCK_PORT = 19446
 ECHO = "tinypki-e2e-echo"
 # of the images; the compose files have the same default
-VERSION = os.environ.get("TINYPKI_VERSION", "4")
+VERSION = os.environ.get("TINYPKI_VERSION", "5")
 
 # files with a client certificate and with its key
 Certificate = tuple[str, str]

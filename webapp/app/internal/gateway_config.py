@@ -17,7 +17,6 @@ import hashlib
 import ipaddress
 import os
 import re
-from contextlib import suppress
 from pathlib import Path
 from typing import Annotated, Optional
 from urllib.parse import urlsplit
@@ -302,10 +301,6 @@ async def publish_services() -> None:
             logger.info("Wrote the reverse proxy's configuration of services", services=len(published))
 
         needed = {certificate_file(s.hostname) for s in services}
-
-        # the portal's key was here when both had the same reverse proxy
-        with suppress(FileNotFoundError):
-            os.remove(os.path.join(TINYPKI_GATEWAY_DIR, "server.pem"))
 
         for name in os.listdir(TINYPKI_GATEWAY_DIR):
             if re.fullmatch(r"service-[0-9a-f]{16}\.pem", name) and name not in needed:

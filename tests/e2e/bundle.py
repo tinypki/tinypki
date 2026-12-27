@@ -33,6 +33,8 @@ ISSUE_WITH_ADMIN = ("step ca certificate \"$1\" /tmp/x.crt /tmp/x.key --force --
                     "--provisioner-password-file /run/secrets/ca/password --not-after 1h "
                     "--ca-url https://localhost:9000 --root /home/step/certs/root_ca.crt")
 PROVISIONER_PASSWORD = "e2e-password"
+# user and group
+PROXY_USERS = {"caddy-admin": "10003:10001", "caddy-portal": "10004:10001", "gateway": "10005:10001", "caddy-http": "10006:10006"}
 
 
 class Bundle(Scenario):
@@ -238,6 +240,12 @@ class Bundle(Scenario):
         for container in json.loads(run(["docker", "inspect", *self.dc("ps", "-a", "-q").stdout.split()]).stdout):
             name, host = container["Config"]["Labels"]["com.docker.compose.service"], container["HostConfig"]
             check(host["CapDrop"] == ["ALL"] and "no-new-privileges:true" in host["SecurityOpt"], f"privileges of {name}: {host}")
+            # the reverse proxies have users of their own, and need no capabilities
+            if name in PROXY_USERS:
+                check(container["Config"]["User"] == PROXY_USERS[name] and not host["CapAdd"], f"user of {name}: {container['Config']['User']}")
+                status = self.dc("exec", "-T", name, "cat", "/proc/1/status").stdout
+                check(f"Uid:\t{PROXY_USERS[name].partition(':')[0]}\t" in status and "CapEff:\t0000000000000000" in status
+                      and "Name:\tcaddy" in status, f"the process of {name}: {status}")
             check(host["ReadonlyRootfs"] == (name in ("secrets", "ca", "bootstrap", "webapp", "frontend", "dmz", "acme")), f"{name}: read-only")
 
         for proxy, other in zip(proxies, ("gateway", "portal")):

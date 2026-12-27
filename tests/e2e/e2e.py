@@ -3,7 +3,7 @@
 End-to-end test of the TinyPKI bundle and attach mode, against real containers.
 
     python3 tests/e2e/e2e.py                 # build the images from this repository
-    python3 tests/e2e/e2e.py --no-build      # use the images that exist already (TINYPKI_VERSION, default: 4)
+    python3 tests/e2e/e2e.py --no-build      # use the images that exist already (TINYPKI_VERSION, default: 5)
     python3 tests/e2e/e2e.py --keep          # leave the containers running on failure, for debugging
 
 Needs Docker with Compose (volume subpath support) and the `openssl` command. Uses its own compose projects,

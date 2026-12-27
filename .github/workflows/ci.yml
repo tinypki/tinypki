@@ -5,7 +5,9 @@ name: CI
 on:
   push:
     branches: [master]
-    tags: ["v*"]
+  # a tag alone publishes nothing. Pre-releases count, too
+  release:
+    types: [published]
   pull_request:
 
 permissions:
@@ -47,8 +49,9 @@ jobs:
   publish:
     name: Publish ${{ matrix.image }}
     needs: [checks, e2e]
-    # master -> :edge and :sha-<short>; tags vX.Y.Z -> :X.Y.Z, :X.Y, :X and :latest
-    if: github.event_name == 'push'
+    # master -> :edge and :sha-<short>; release vX.Y.Z -> :X.Y.Z, :X.Y, :X, :latest and :sha-<short>;
+    # release vX.Y.Z-rc1 -> only :X.Y.Z-rc1 and :sha-<short>
+    if: github.event_name == 'push' || github.event_name == 'release'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -120,7 +123,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
       # Signed (Sigstore), for the digest that all of the image's tags, platforms, SBOMs and provenance hang on. To verify it:
-      # gh attestation verify oci://ghcr.io/tinypki/tinypki:4.3.0 --repo tinypki/tinypki
+      # gh attestation verify oci://ghcr.io/tinypki/tinypki:5.0.0 --repo tinypki/tinypki
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}

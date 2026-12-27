@@ -34,8 +34,7 @@ def checks(scripts: str) -> dict[str, list[str]]:
         "dmz": in_docker(GO, "sh", "-c", 'test -z "$(gofmt -l . | tee /dev/stderr)" && go vet ./... && go test ./...',
                          options=("-w", "/repo/dmz")),
         "shellcheck": in_docker(SHELLCHECK, "--severity=warning",
-                                # quotes in a variable: it's for Caddy, not for the shell
-                                "--exclude=SC2089,SC2090", "webapp/entrypoint.sh", "images/tinypki-ca/init.sh",
+                                "webapp/entrypoint.sh", "images/tinypki-ca/init.sh",
                                 "images/tinypki-ca/migrate-badger.sh", *(f"/scripts/{name}" for name in sorted(os.listdir(scripts))),
                                 options=("-w", "/repo", *embedded)),
     }

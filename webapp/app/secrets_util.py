@@ -28,11 +28,14 @@ PORTAL_AUTH_PURPOSE = "portal-auth/v1"
 GATEWAY_AUTH_PURPOSE = "gateway-auth/v1"
 
 # uid/gid of the users the official images run as
-UID_ROOT = 0
 UID_TINYPKI = 10001 # ghcr.io/tinypki/tinypki (webapp/Dockerfile)
 UID_DMZ = 10002     # ghcr.io/tinypki/tinypki-dmz (frontend/Dockerfile)
 UID_STEP = 1000     # smallstep/step-ca
 UID_POSTGRES = 70   # postgres:*-alpine
+# the reverse proxies: Caddy's image has no user of its own, so compose.yml chooses them
+UID_CADDY_ADMIN = 10003
+UID_CADDY_PORTAL = 10004
+UID_GATEWAY = 10005
 
 
 def _random_secret() -> str:
@@ -54,12 +57,6 @@ def _write(path: str, value: str, owner: int, *, overwrite: bool) -> bool:
 
     os.replace(tmp, path)
     return True
-
-
-def _own(path: str, owner: int) -> None:
-    """Also for files written by earlier versions, whose services ran as other users."""
-    if os.geteuid() == 0 and os.stat(path).st_uid != owner:
-        os.chown(path, owner, owner)
 
 
 def _read(path: str) -> str:
@@ -98,8 +95,6 @@ def generate_secrets(root: str, *, attach: bool = False) -> list[str]:
         if _write(path, _random_secret(), owner, overwrite=False):
             created.append(rel)
 
-        _own(path, owner)
-
         return _read(path)
 
     def copy(rel: str, value: str, owner: int) -> None:
@@ -111,11 +106,12 @@ def generate_secrets(root: str, *, attach: bool = False) -> list[str]:
             created.append(rel)
 
     master = canonical("webapp/tinypki_secret", UID_TINYPKI)
-    copy("caddy-admin/proxy_auth_token", derive_token(master, PROXY_AUTH_PURPOSE), UID_ROOT)
+    copy("caddy-admin/proxy_auth_token", derive_token(master, PROXY_AUTH_PURPOSE), UID_CADDY_ADMIN)
     copy("dmz/webapp_token", derive_token(master, DMZ_AUTH_PURPOSE), UID_DMZ)
 
-    for proxy, name, purpose in (("caddy-portal", "portal", PORTAL_AUTH_PURPOSE), ("gateway", "gateway", GATEWAY_AUTH_PURPOSE)):
-        copy(f"{proxy}/proxy_auth_token", derive_token(master, purpose), UID_ROOT)
+    for proxy, owner, name, purpose in (("caddy-portal", UID_CADDY_PORTAL, "portal", PORTAL_AUTH_PURPOSE),
+                                        ("gateway", UID_GATEWAY, "gateway", GATEWAY_AUTH_PURPOSE)):
+        copy(f"{proxy}/proxy_auth_token", derive_token(master, purpose), owner)
         copy(f"dmz/{name}_token", derive_token(master, purpose), UID_DMZ)
 
     tokens = ("caddy-admin", "caddy-portal", "gateway", "dmz")
@@ -143,6 +139,6 @@ def generate_secrets(root: str, *, attach: bool = False) -> list[str]:
 
 
 def give_to_tinypki(directory: str) -> None:
-    """Let the webapp, which doesn't run as root, write to a directory (a volume created by an earlier version)."""
+    """Let the webapp, which doesn't run as root, write to a directory: Docker creates volumes as root's."""
     if os.geteuid() == 0:
         os.chown(directory, UID_TINYPKI, UID_TINYPKI)

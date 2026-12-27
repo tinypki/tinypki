@@ -12,7 +12,7 @@ from common import (ADMIN_HOST, Certificate, Http, ROOT, Scenario, TinyPKI, WILD
 _OVERRIDE = f"""
 services:
   dns-mock:
-    image: ghcr.io/tinypki/tinypki:${{TINYPKI_VERSION:-4}}
+    image: ghcr.io/tinypki/tinypki:${{TINYPKI_VERSION:-5}}
     command: ["python3", "/mock_dns.py"]
     volumes: ["{os.path.join(ROOT, 'tests', 'e2e', 'mock_dns.py')}:/mock_dns.py:ro"]
   ca:

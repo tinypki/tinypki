@@ -81,7 +81,7 @@ To prove that the domain is yours, TinyPKI adds a `TXT` record to it for a momen
 On the server:
 ```
 mkdir tinypki && cd tinypki
-curl -O https://raw.githubusercontent.com/tinypki/tinypki/v4.3.0/compose.yml
+curl -O https://raw.githubusercontent.com/tinypki/tinypki/v5.0.0/compose.yml
 install -m 600 /dev/null dns-credentials.env
 ```
 
@@ -95,7 +95,7 @@ OVH_CONSUMER_KEY=...
 
 And this into a new file `.env`:
 ```
-TINYPKI_VERSION=4.3.0
+TINYPKI_VERSION=5.0.0
 TINYPKI_CA_NAME=Example Ltd
 TINYPKI_HOSTNAME=pki.gw.example.com
 
@@ -176,8 +176,8 @@ OAuth 2.0). That's optional and off by default: see [Identity providers](setup-g
 
 ## 8. Before you rely on it
 
-* **Make a backup**, and repeat it regularly. It contains all keys, so store it safely, together with `compose.yml`, `.env` and
-  `dns-credentials.env`, which aren't in it:
+* **Make a backup**, and repeat it regularly. It contains all keys and isn't encrypted, so store it
+  [with restic](setup-guide.md#encrypted-backups-with-restic), together with `compose.yml`, `.env` and `dns-credentials.env`, which aren't in it:
   ```
   mkdir -p backups
   docker compose run --rm backup

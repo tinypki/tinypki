@@ -6,7 +6,7 @@ import yaml
 
 ROOT = Path(__file__).parents[2]
 # the others include it, and are checked with it in its place
-INCLUDED = "public-acme"
+INCLUDED = "start-functions"
 # not for a shell
 OTHERS = {"db-init", "caddy-admin-caddyfile", "caddy-http-caddyfile", "caddy-portal-caddyfile", "gateway-caddyfile"}
 

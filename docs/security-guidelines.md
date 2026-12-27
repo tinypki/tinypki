@@ -77,5 +77,7 @@
     certificates issued at that time.
 14. Before an update, [verify the images](setup-guide.md#verifying-the-images): the workflow that builds them signs where they come
     from.
+15. A backup contains all keys and passwords, and isn't encrypted. Before it leaves the server, encrypt it, for example
+    [with restic](setup-guide.md#encrypted-backups-with-restic).
 
 Also see [Production considerations when running a certificate authority server](https://smallstep.com/docs/step-ca/certificate-authority-server-production/) article.
