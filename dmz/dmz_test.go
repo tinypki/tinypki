@@ -293,6 +293,16 @@ func TestCSR(t *testing.T) {
 	if _, err := checkCSR(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate(t)}))); err == nil {
 		t.Error("a certificate")
 	}
+	// the Common Name as an OCTET STRING
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		RawSubject: []byte("\x30\x0c\x31\x0a\x30\x08\x06\x03\x55\x04\x03\x04\x01a")}, p384)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
+	if _, err := checkCSR(value); err == nil || !strings.Contains(err.Error(), "text") {
+		t.Errorf("a name that isn't text: %v", err)
+	}
 }
 
 // The same primes with another public exponent, if they allow it

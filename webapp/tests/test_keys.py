@@ -3,11 +3,14 @@ from types import SimpleNamespace
 
 import pytest
 from cryptography import x509
-from cryptography.hazmat.primitives.serialization import load_pem_private_key, pkcs12
+from cryptography.hazmat.primitives.serialization import Encoding, load_pem_private_key, pkcs12
+from cryptography.x509.name import _ASN1Type
+from cryptography.x509.oid import NameOID
 
 from app.internal.exc import InvalidCSR
 from app.internal.issue_pkcs12 import make_pkcs12
 from app.internal.key_spec import DEFAULT_KEY_ALGORITHM, SUPPORTED_KEY_ALGORITHMS, KeySpec
+from app.internal.san_utils import map_san
 from app.stepapi.sign import CSR
 from .certificates import make_certificate
 
@@ -56,6 +59,24 @@ def test_csr_fits_only_its_own_kind_of_key(spec):
 def test_csr_with_other_names(csr):
     with pytest.raises(InvalidCSR):
         read_csr(make_csr(**csr))
+
+
+@pytest.mark.parametrize("encoding, tag, fits", [
+    ("UTF8String", 0x0C, True), ("PrintableString", 0x13, True),
+    # the same text for the webapp, but not for Step CA
+    ("OCTET STRING", 0x04, False), ("T61String", 0x14, False)])
+def test_encoding_of_the_common_name(encoding, tag, fits):
+    spec = KeySpec.from_string(DEFAULT_KEY_ALGORITHM)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, CN, _ASN1Type(tag))])
+    csr = x509.CertificateSigningRequestBuilder().subject_name(name).add_extension(
+        x509.SubjectAlternativeName([map_san(san) for san in SANS]), critical=False
+    ).sign(spec.generate_private_key(), spec.create_hash_instance()).public_bytes(Encoding.PEM).decode()
+
+    if fits:
+        assert read_csr(csr).cn == CN
+    else:
+        with pytest.raises(InvalidCSR, match="UTF8String"):
+            read_csr(csr)
 
 
 def test_csr_that_is_not_one():

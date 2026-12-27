@@ -1,6 +1,7 @@
 """Validation of values received by the API, as pydantic types."""
 import ipaddress
 import re
+import unicodedata
 from typing import Annotated
 from urllib.parse import urlparse
 
@@ -100,7 +101,16 @@ def validate_phone_number(value: str) -> str:
     return number
 
 
+def _object_name(value: str) -> str:
+    if any(unicodedata.category(c) == "Cc" or c == "\ufffd" for c in value):
+        raise ValueError("a name can't contain control characters")
+
+    return value
+
+
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+# Of blueprints and identity providers. The portal sends them back, and the DMZ refuses others (checkName in dmz/validate.go)
+ObjectName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100), AfterValidator(_object_name)]
 SubjectAltName = Annotated[str, AfterValidator(validate_subject_alt_name)]
 GoDuration = Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(validate_go_duration)]
 # TinyPKI's own durations: Go's notation with days and years added (internal/duration.py)

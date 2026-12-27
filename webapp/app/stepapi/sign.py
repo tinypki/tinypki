@@ -16,6 +16,12 @@ from ..internal.key_spec import KeySpec, PrivateKey
 from ..internal.san_utils import canonical_san, map_san, unmap_sans
 
 
+# DER of the attribute's type, which is followed by the tag of its value
+_COMMON_NAME = b"\x06\x03\x55\x04\x03"
+# UTF8String, PrintableString
+_TEXT_TAGS = (0x0C, 0x13)
+
+
 class StepSignError(RuntimeError):
     pass
 
@@ -69,6 +75,10 @@ class CSR:
 
             if required_cn != cn:
                 raise InvalidCSR("The CSR doesn't contain the expected Common Name.")
+
+            # Step CA reads other encodings in another way: a T61String as other letters, and an OCTET STRING as no name at all
+            if obj.subject.public_bytes().partition(_COMMON_NAME)[2][0] not in _TEXT_TAGS:
+                raise InvalidCSR("The Common Name in the CSR must be a UTF8String or a PrintableString.")
         else:
             if attributes:
                 raise InvalidCSR("Expected empty Subject (with no values at all).")

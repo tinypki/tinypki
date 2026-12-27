@@ -52,6 +52,7 @@ var (
 type acmeServer struct {
 	stepCA string
 	client *http.Client
+	log    *requestLog
 }
 
 func newACMEServer(stepCA, rootFile string) *acmeServer {
@@ -69,7 +70,7 @@ func newACMEServer(stepCA, rootFile string) *acmeServer {
 		dialer := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: &tls.Config{RootCAs: roots}}
 		return dialer.DialContext(ctx, network, address)
 	}
-	return &acmeServer{stepCA: stepCA, client: client}
+	return &acmeServer{stepCA: stepCA, client: client, log: newRequestLog("acme")}
 }
 
 // The path to ask Step CA for, or "" if it isn't a part of ACME. Step CA decodes the provisioner's name once more than others,
@@ -142,6 +143,7 @@ func (s *acmeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 
 	if r.URL.Path == "/healthz" {
+		s.log.report(time.Now())
 		_, _ = io.WriteString(w, "ok")
 		return
 	}
@@ -175,7 +177,7 @@ func (s *acmeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	out, err := http.NewRequestWithContext(ctx, r.Method, s.stepCA+(&url.URL{Path: path}).EscapedPath(), body)
 	if err != nil {
-		slog.Error("Unable to make a request", "path", truncate(path), "error", err.Error())
+		s.log.write(r, slog.LevelError, "Unable to make a request", "path", truncate(path), "error", err.Error())
 		s.refuse(w, r, noStepCA)
 		return
 	}
@@ -190,14 +192,14 @@ func (s *acmeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	res, err := s.client.Do(out)
 	if err != nil {
-		slog.Error("Step CA doesn't answer", "path", truncate(path), "error", err.Error())
+		s.log.write(r, slog.LevelError, "Step CA doesn't answer", "path", truncate(path), "error", err.Error())
 		s.refuse(w, r, noStepCA)
 		return
 	}
 	defer res.Body.Close()
 
 	if err := answerACME(w, r, res, host); err != nil {
-		slog.Error("Unexpected answer of Step CA", "path", truncate(path), "status", res.StatusCode, "error", err.Error())
+		s.log.write(r, slog.LevelError, "Unexpected answer of Step CA", "path", truncate(path), "status", res.StatusCode, "error", err.Error())
 		for _, name := range []string{"Replay-Nonce", "Location", "Link", "Retry-After"} {
 			w.Header().Del(name)
 		}
@@ -269,8 +271,8 @@ var noStepCA = refusal{status: http.StatusBadGateway, message: "Step CA doesn't 
 
 // In the format of ACME's errors (RFC 8555, 6.7), which clients show.
 func (s *acmeServer) refuse(w http.ResponseWriter, r *http.Request, reason refusal) {
-	slog.Warn("Request refused", "method", r.Method, "path", truncate(r.URL.Path), "status", reason.status,
-		"reason", reason.message, "client", clientOf(r))
+	s.log.write(r, slog.LevelWarn, "Request refused", "method", r.Method, "path", truncate(r.URL.Path), "status", reason.status,
+		"reason", reason.message)
 	kind := "malformed"
 	if reason.status >= 500 {
 		kind = "serverInternal"

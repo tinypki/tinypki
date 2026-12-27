@@ -78,6 +78,13 @@ func checkCSR(value string) (string, error) {
 		return "", errors.New("The CSR can't be read.")
 	}
 
+	// Of a name in an encoding that isn't meant for text, Step CA sees nothing, but the webapp reads it
+	for _, attribute := range csr.Subject.Names {
+		if _, isText := attribute.Value.(string); !isText {
+			return "", errors.New("The CSR's subject isn't encoded as text.")
+		}
+	}
+
 	switch key := csr.PublicKey.(type) {
 	case *rsa.PublicKey:
 		// The webapp accepts no longer keys either. Whoever sends the CSR chooses what verifying its signature costs, and nothing

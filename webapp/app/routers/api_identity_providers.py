@@ -20,7 +20,7 @@ from ..internal.gateway import check_not_in_groups, forget_decisions
 from ..internal.invitation_logic import delete_invitation
 from ..internal.util import utc_now
 from ..internal.self_service import cancel_pending
-from ..internal.validators import NonEmptyStr
+from ..internal.validators import NonEmptyStr, ObjectName
 
 router = APIRouter()
 
@@ -106,7 +106,7 @@ class ProviderUpdateRequest(ProviderSettings):
 
 
 class ProviderCreateRequest(ProviderUpdateRequest):
-    name: NonEmptyStr = Field(examples=["GitHub"], description="Collaborators see it on the button for signing in")
+    name: ObjectName = Field(examples=["GitHub"], description="Collaborators see it on the button for signing in")
     client_secret: NonEmptyStr = Field(examples=["0123456789abcdef0123456789abcdef01234567"])
 
 

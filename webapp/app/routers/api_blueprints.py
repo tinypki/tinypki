@@ -19,7 +19,7 @@ from ..internal.gateway import check_not_in_groups
 from ..internal.identity import ATTRIBUTES
 from ..internal.key_spec import DEFAULT_KEY_ALGORITHM, SUPPORTED_KEY_ALGORITHMS
 from ..internal.self_service import SelfService
-from ..internal.validators import Duration, GoDuration, NonEmptyStr
+from ..internal.validators import Duration, GoDuration, ObjectName
 
 router = APIRouter()
 
@@ -113,7 +113,7 @@ class BlueprintUpdateRequest(BaseModel):
 
 
 class BlueprintCreateRequest(BlueprintUpdateRequest):
-    name: NonEmptyStr = Field(examples=["employees"])
+    name: ObjectName = Field(examples=["employees"])
 
 
 _EXAMPLES: dict[str, tuple[str, dict]] = {

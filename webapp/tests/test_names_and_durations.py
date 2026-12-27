@@ -3,7 +3,7 @@ from pydantic import TypeAdapter
 
 from app.internal.duration import parse_duration, shorter_duration, to_go_duration
 from app.internal.san_utils import canonical_san, map_san, unmap_sans
-from app.internal.validators import Duration, EmailStr, GoDuration, validate_phone_number, validate_subject_alt_name
+from app.internal.validators import Duration, EmailStr, GoDuration, ObjectName, validate_phone_number, validate_subject_alt_name
 from .certificates import make_certificate
 
 
@@ -68,6 +68,17 @@ def test_subject_alt_name(san, stored):
 def test_subject_alt_name_refuses(san):
     with pytest.raises(ValueError):
         validate_subject_alt_name(san)
+
+
+def test_object_name():
+    names = TypeAdapter(ObjectName)
+
+    for name in ("employees", "R&D – Żółw 😀", "a" * 100):
+        assert names.validate_python(f" {name} ") == name
+
+    for name in ("", " ", "a" * 101, "a\tb", "a\nb", "a\x85b", "a\ufffdb"):
+        with pytest.raises(ValueError):
+            names.validate_python(name)
 
 
 def test_email_address_alone():
