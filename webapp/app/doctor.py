@@ -7,6 +7,7 @@ Read-only, except with deep=True, which also authenticates to Step CA's admin AP
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Optional
 
 import httpx
@@ -27,6 +28,7 @@ from .dependencies import engine, stepca_engine
 from .indexer import CERTIFICATE_DATA, CERTIFICATES, REVOCATIONS, SOURCE_TABLES
 from .internal.admins import cert_identities, cert_names, certificates_by_identity, list_admins
 from .internal.exc import TinyPKIError
+from .internal.expiry_webhooks import read_authorities, read_pending
 from .internal.features import DISABLED, Feature
 from .internal.gateway import load_groups, matches_identity
 from .internal.gateway_config import unpublished
@@ -41,6 +43,9 @@ from .internal.x509_template import crl_idp_urls
 from .stepapi.ca_fingerprint import get_step_ca_verify
 
 OK, WARN, FAIL, SKIP = "ok", "warn", "fail", "skip"
+
+# replacing one takes time to prepare, and certificates are valid for up to two years by default
+CA_EXPIRES_SOON = timedelta(days=730)
 
 
 @dataclass
@@ -265,6 +270,27 @@ async def _own_admin(report: Report, _facts: Facts) -> None:
     report.add("TinyPKI's Step CA admin", OK, "admin API access works")
 
 
+async def _ca_certificates(report: Report, _facts: Facts) -> None:
+    first = min(await read_authorities(), key=lambda a: a.not_after)
+    detail = f"the first one to expire is the {first.label}, on {first.not_after:%Y-%m-%d}"
+
+    if first.not_after - utc_now() < CA_EXPIRES_SOON:
+        report.add("CA certificates", WARN, detail, "No certificate works longer than the CA's. See docs/setup-guide.md#ca-certificates.")
+    else:
+        report.add("CA certificates", OK, detail)
+
+
+async def _webhooks(report: Report, _facts: Facts) -> None:
+    pending = await read_pending()
+    waiting = [f"{len(p.due)} for {p.key}" for p in pending if p.due]
+
+    if waiting:
+        report.add("Webhooks", WARN, f"certificates that expire soon and aren't reported yet: {', '.join(waiting)}",
+                   "If it stays so for more than 10 minutes, the log of the webapp says why. The panel can send a test.")
+    elif pending:
+        report.add("Webhooks", OK, f"{len(pending)} told about expiring certificates")
+
+
 async def _crl(report: Report, _facts: Facts) -> None:
     async with httpx.AsyncClient(verify=await get_step_ca_verify(), timeout=5) as client:
         res = await client.get(STEPCA_URL + "/1.0/crl")
@@ -470,6 +496,7 @@ _STEPS = (
     _Step("Provisioners", _provisioners, when=lambda facts: facts.ca),
     _Step("TinyPKI's Step CA admin", _own_admin, "Run bootstrap again to recreate the admin.",
           when=lambda facts: facts.deep and facts.ca_verified and facts.managed),
+    _Step("CA certificates", _ca_certificates, when=lambda facts: facts.ca_verified),
     _Step("CRL", _crl, when=lambda facts: facts.ca_verified),
     _Step("Index", _index),
     _Step("Turned off", _turned_off),
@@ -480,6 +507,7 @@ _STEPS = (
     _Step("E-mail", _email, "Check the TINYPKI_SMTP_... settings."),
     _Step("SMS", _sms),
     _Step("One-time codes", _one_time_codes),
+    _Step("Webhooks", _webhooks, when=lambda facts: facts.database and facts.ca_verified),
     _Step("Services", _services),
     _Step("Panel", _addresses),
 )

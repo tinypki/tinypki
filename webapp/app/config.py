@@ -298,6 +298,9 @@ TINYPKI_INDEX_INTERVAL = float(get_env_var("TINYPKI_INDEX_INTERVAL", "2"))
 # How often (in seconds) the indexer compares all keys, regardless of row counts
 TINYPKI_INDEX_RECONCILE_INTERVAL = float(get_env_var("TINYPKI_INDEX_RECONCILE_INTERVAL", "600"))
 
+# How often (in seconds) TinyPKI checks whether webhooks have to be told about expiring certificates (internal/expiry_webhooks.py)
+TINYPKI_EXPIRY_CHECK_INTERVAL = float(get_env_var("TINYPKI_EXPIRY_CHECK_INTERVAL", "600"))
+
 # Only for development, DON'T ENABLE ON PRODUCTION: assume every request is authenticated as this subject,
 # e.g. {"Common Name": "tinyadmin"}
 UNSAFE_OVERRIDE_CLIENT_CN = None

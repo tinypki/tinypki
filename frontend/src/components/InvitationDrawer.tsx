@@ -241,7 +241,8 @@ function InvitationForm({blueprints, onCreated}: {
                 <DurationInput/>
             </Form.Item>
             <Form.Item name="not_after" label="Certificate validity" rules={[{required: true}]}
-                       extra="Counted from the moment the user redeems the invitation.">
+                       extra={"Counted from the moment the user redeems the invitation."
+                           + (blueprint.spread_expiry ? " From 30 days on, it's shortened by up to 10%, at random." : "")}>
                 <DurationInput/>
             </Form.Item>
             <Flex vertical gap={16}>

@@ -7,7 +7,8 @@ Services that TinyPKI talks to, for tests/e2e/e2e.py; runs in the TinyPKI image:
 - Twilio's API for sending SMS;
 - an SMTP server with STARTTLS on port 587.
 
-/control/user sets who "signs in" next (there's no login page), /control/messages lists the received messages.
+/control/user sets who "signs in" next (there's no login page), /control/messages lists the received messages, and
+/control/hooks what was sent to /hook/..., of which /hook/broken fails.
 """
 import base64
 import hashlib
@@ -32,7 +33,7 @@ TWILIO = ("AC00000000000000000000000000000000", "e2e-twilio-token")
 KEY = ec.generate_private_key(ec.SECP256R1())
 JWK = {**json.loads(jwt.algorithms.ECAlgorithm.to_jwk(KEY.public_key())), "kid": "e2e", "use": "sig"}
 
-user, codes, tokens, messages = {}, {}, {}, []
+user, codes, tokens, messages, hooks = {}, {}, {}, [], []
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -79,6 +80,8 @@ class Handler(BaseHTTPRequestHandler):
                 answer["code"] = secrets.token_urlsafe(16)
                 codes[answer["code"]] = {**query, "user": dict(user)}
             return self.reply(302, Location=f"{query['redirect_uri']}?{urlencode(answer)}")
+        if url.path == "/control/hooks":
+            return self.reply(200, hooks)
         if url.path == "/control/messages":
             return self.reply(200, messages)
         if bearer is None:
@@ -98,6 +101,10 @@ class Handler(BaseHTTPRequestHandler):
             user.clear()
             user.update(json.loads(body))
             return self.reply(200, {})
+
+        if self.path.startswith("/hook/"):
+            hooks.append({"path": self.path, "signature": self.headers["X-TinyPKI-Signature"], "body": body.decode()})
+            return self.reply(500 if self.path == "/hook/broken" else 200, {})
 
         form = {k: v[0] for k, v in parse_qs(body.decode()).items()}
 

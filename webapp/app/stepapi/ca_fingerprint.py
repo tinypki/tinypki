@@ -23,8 +23,13 @@ _context: Optional[ssl.SSLContext] = None
 _root_pem: Optional[str] = None
 
 
+# OpenSSL's codes for a chain that doesn't lead to a trusted root. Others, such as an expired certificate or another hostname,
+# say nothing about the root
+_UNKNOWN_ROOT = {18, 19, 20, 21}
+
+
 class StepCARootMismatch(RuntimeError):
-    pass
+    """What answers at STEPCA_URL isn't the CA with the pinned root."""
 
 
 def _stored_fingerprint() -> Optional[str]:
@@ -62,11 +67,23 @@ async def _pin_on_first_use() -> str:
     return fingerprint
 
 
+def _is_step_ca_error(res: httpx.Response) -> bool:
+    """And not one of a reverse proxy in front of it, which may answer so while Step CA is down."""
+    try:
+        return res.json()["status"] == res.status_code
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
 async def _fetch_root(fingerprint: str) -> str:
     # the response is verified against the fingerprint itself, so TLS verification isn't needed here
     async with httpx.AsyncClient(verify=False) as client:
         res = await client.get(f"{STEPCA_URL}/root/{fingerprint}")
-        res.raise_for_status()
+
+    if res.status_code == 404 and _is_step_ca_error(res):
+        raise StepCARootMismatch(f"Step CA has no root with the fingerprint {fingerprint}.")
+
+    res.raise_for_status()
 
     cert = x509.load_pem_x509_certificate(res.json()["ca"].encode("ascii"))
 
@@ -99,6 +116,18 @@ async def get_step_ca_root_pem() -> str:
     await get_step_ca_verify()
     assert _root_pem
     return _root_pem
+
+
+def is_root_mismatch(error: Optional[BaseException]) -> bool:
+    """Whether a connection failed because of Step CA's root, and not because Step CA can't be reached at the moment."""
+    while error:
+        if isinstance(error, StepCARootMismatch) or (isinstance(error, ssl.SSLCertVerificationError)
+                                                     and error.verify_code in _UNKNOWN_ROOT):
+            return True
+
+        error = error.__cause__ or error.__context__
+
+    return False
 
 
 async def write_ca_bundle(directory: str) -> None:

@@ -15,7 +15,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import NoResultFound
 from sqlmodel import Session, select, and_, or_, col
 
-from .duration import to_go_duration
+from .duration import is_spread, spread_validity, to_go_duration
 from .exc import RedeemRequestError, TinyPKIError, TinyPKIErrorReason
 from .features import check_invitation_enabled
 from .key_spec import KeySpec
@@ -24,7 +24,7 @@ from ..config import REQUIRE_CODE
 from ..dbmodels.tinypki import Account, TinyInvitation, KeygenFlow, InvitationStatus
 from ..indexer import indexer
 from ..internal.atrest_key import create_atrest_jwk
-from ..internal.invitation_logic import check_invitation_names
+from ..internal.invitation_logic import allowed_validity, check_invitation_names
 from ..internal.issue_pkcs12 import make_pkcs12
 from ..internal.provisioner_store import decrypt_provisioner
 from ..internal.self_service import check_not_blocked
@@ -163,13 +163,18 @@ async def _issue(session: Session, invitation: TinyInvitation, csr: CSR) -> Sign
     # again, because the names may have become somebody's since the invitation was created
     await check_invitation_names(session, invitation.subject_common_name, invitation.subject_alt_names, invitation.grants_role)
 
+    not_after = invitation.not_after
+
+    if blueprint.spread_expiry and is_spread(not_after):
+        not_after = spread_validity(not_after, (await allowed_validity(blueprint.provisioner_name))[0])
+
     signed = await sign_cert(
         provisioner=decrypt_provisioner(blueprint.jwk_provisioner.provisioner_jwe),
         csr_pem=csr.csr_pem,
         cn=invitation.subject_common_name,
         sans=invitation.subject_alt_names,
         not_before=blueprint.not_before,
-        not_after=to_go_duration(invitation.not_after),
+        not_after=to_go_duration(not_after),
         template_data={},
     )
 

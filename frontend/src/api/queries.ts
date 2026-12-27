@@ -3,6 +3,7 @@ import {keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClien
 import {request} from "./client";
 import type {
     AccessGroup, AccessRule, Account, Admin, Authority, Blueprint, BlueprintSettings, CertificateDetails, CertificateList, CreatedInvitation, CRLStatus,
+    ExpiryWebhook,
     IdentityProvider, IdentityProviderSettings, IdentityProviderTest, IdentityProviderUsage, IndexStatus, Invitation, InvitationCreate,
     InvitationOptions, Me, NamePolicy, NamePolicyResponse, PanelRole, Provisioner, ProvisionerCreate, ProvisionerUpdate,
     Service, ServiceAccess, ServiceSettings,
@@ -53,6 +54,12 @@ export const useCertificate = (serialNo: string) => useQuery({
 export const useAuthorities = () => useQuery({
     queryKey: ["authorities"],
     queryFn: async () => (await request<{ authorities: Authority[] }>("GET", "/api/x509/authorities")).authorities,
+});
+
+export const useCAExpiryWebhook = (enabled: boolean) => useQuery({
+    queryKey: ["ca-expiry-webhook"],
+    queryFn: async () => (await request<{ webhook: ExpiryWebhook | null }>("GET", "/api/webhooks/ca-expiry")).webhook,
+    enabled,
 });
 
 export const useInvitations = () => useInfiniteQuery({
@@ -158,6 +165,17 @@ export const useSaveBlueprint = () => useApiMutation(
         : request<Blueprint>("PUT", `/api/blueprints/${enc(name)}`, settings),
     ["blueprints"],
 );
+
+export const useSaveCAExpiryWebhook = () => useApiMutation(
+    (webhook: ExpiryWebhook | null) => request("PUT", "/api/webhooks/ca-expiry", {webhook}),
+    ["ca-expiry-webhook"],
+);
+
+export const useTestWebhook = () => useApiMutation(
+    (url: string) => request<{ delivered: boolean; error: string | null }>("POST", "/api/webhooks/test", {url}), []);
+
+export const useWebhookSecret = () => useApiMutation(
+    (url: string) => request<{ secret: string }>("POST", "/api/webhooks/secret", {url}), []);
 
 // --- services behind the reverse proxy ---
 

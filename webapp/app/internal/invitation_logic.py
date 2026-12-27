@@ -116,15 +116,19 @@ def _check_panel_user(session: Session, blueprint: TinyBlueprint, identity: str)
     cancel_admin_invitations(session, identity, now)
 
 
-async def _check_duration(provisioner_name: str, not_after: str) -> None:
+async def allowed_validity(provisioner_name: str) -> tuple[str, str]:
+    """The shortest and the longest one of the provisioner's certificates."""
     provisioner = await get_provisioner_record(provisioner_name)
 
     if not provisioner:
         raise TinyPKIError(404, TinyPKIErrorReason.NO_SUCH_JWK_PROVISIONER)
 
     claims = provisioner.get("claims") or {}
-    shortest = claims.get("minTLSCertDuration") or X509_DEFAULTS["min"]
-    longest = claims.get("maxTLSCertDuration") or X509_DEFAULTS["max"]
+    return claims.get("minTLSCertDuration") or X509_DEFAULTS["min"], claims.get("maxTLSCertDuration") or X509_DEFAULTS["max"]
+
+
+async def _check_duration(provisioner_name: str, not_after: str) -> None:
+    shortest, longest = await allowed_validity(provisioner_name)
 
     if not parse_duration(shortest) <= parse_duration(not_after) <= parse_duration(longest):
         raise TinyPKIError(400, TinyPKIErrorReason.UNACCEPTABLE_CERT_DURATION,

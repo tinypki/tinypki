@@ -19,16 +19,17 @@ from .internal.access import GATEWAY_PATH, ME_PATH, check_proxy, check_role, is_
 from .internal.api_examples import AUTH_ERRORS, VALIDATION_ERROR
 from .internal.client_auth import authenticate_client_cert
 from .internal.cross_site import is_cross_site
+from .internal.expiry_webhooks import keep_reporting_expiring
 from .internal.gateway_config import keep_services_published
 from .internal.portal import admission, needs_admission
 from .internal.proxy import client_address, forwarded_client_cert
 from .internal.server_cert import keep_server_certs, own_certificates, try_ensure_server_cert
 from .internal.audit import audit, audit_hourly, keep_audit_short
 from .internal.step_admin import keep_renewal_off
-from .stepapi.ca_fingerprint import write_ca_bundle
+from .stepapi.ca_fingerprint import StepCARootMismatch, is_root_mismatch, write_ca_bundle
 from .internal.exc import TinyPKIError, TinyPKIErrorReason, describe_validation_errors, http_error_response
 from .routers import public_api_proxy, public_api_redeem, api_x509, api_blueprints, api_invitations, api_admins, \
-    api_accounts, api_identity_providers, api_provisioners, api_services, api_session, gateway, public_docs, step_ca
+    api_accounts, api_identity_providers, api_provisioners, api_services, api_session, api_webhooks, gateway, public_docs, step_ca
 from .version import VERSION
 
 
@@ -46,11 +47,19 @@ async def app_lifespan(_app: FastAPI):
                 app_logger.info("Wrote Step CA certificates for the reverse proxies", directories=directories)
                 break
             except Exception as e:
+                if is_root_mismatch(e):
+                    # signing in would go on working, and nobody would notice until somebody needs a certificate
+                    raise StepCARootMismatch(
+                        "Step CA's root certificate isn't the one that TinyPKI trusts. If you replaced it, set STEPCA_FINGERPRINT to the "
+                        "fingerprint of the new one, for webapp and bootstrap (docs/setup-guide.md, \"Replacing the CA's certificates\"). "
+                        "If you didn't, something else may be answering at STEPCA_URL."
+                    ) from e
+
                 app_logger.warning("Unable to write Step CA certificates, retrying", error=f"{e.__class__.__name__}: {e}")
                 await asyncio.sleep(3)
 
     tasks = [asyncio.create_task(indexer.run_forever()), asyncio.create_task(keep_renewal_off()),
-             asyncio.create_task(keep_audit_short())]
+             asyncio.create_task(keep_audit_short()), asyncio.create_task(keep_reporting_expiring())]
 
     if certificates := own_certificates():
         # before the application is ready, so that the reverse proxies start with their certificates
@@ -239,7 +248,7 @@ app.include_router(gateway.router)
 
 # API for authenticated users
 for module in (api_x509, api_blueprints, api_invitations, api_admins, api_accounts, api_identity_providers,
-               api_provisioners, api_services, api_session, step_ca):
+               api_provisioners, api_services, api_session, api_webhooks, step_ca):
     app.include_router(module.router, responses=AUTH_ERRORS)
 
 

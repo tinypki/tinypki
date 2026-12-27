@@ -9,9 +9,10 @@ import {Link} from "react-router";
 import {
     useBlueprints, useDeleteBlueprint, useIdentityProviders, useKeyAlgorithms, useMe, useProvisioners, useSaveBlueprint,
 } from "../api/queries";
-import type {Blueprint, PanelRole, SubjectMode} from "../api/types";
+import type {Blueprint, ExpiryWebhook, PanelRole, SubjectMode} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
 import {DurationInput} from "../components/DurationInput";
+import {ExpiryWebhookFields} from "../components/ExpiryWebhook";
 import {Page, QueryError} from "../components/Page";
 import {ROLES, RoleTag} from "../components/Tags";
 import {TurnedOffAlerts, useCodeRequired, useTurnedOff} from "../components/TurnedOff";
@@ -37,13 +38,17 @@ const NEW_BLUEPRINT = {
     grants_role: null,
     available_to_operators: false,
     self_service: null,
+    spread_expiry: true,
+    expiry_webhook: null,
 } as const;
 
 /** What the form has instead of the blueprint's fields of the same names. */
-type FormValues = Omit<Blueprint, "grants_role" | "self_service"> & {
+type FormValues = Omit<Blueprint, "grants_role" | "self_service" | "expiry_webhook"> & {
     grants_role: PanelRole | "NONE";
     self_service_on: boolean;
     self_service?: SelfServiceForm;
+    expiry_webhook_on: boolean;
+    expiry_webhook?: ExpiryWebhook;
 };
 
 /** Certificates without an invitation. */
@@ -136,7 +141,9 @@ function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSa
         return null;
     }
 
-    const submit = async ({name, self_service_on, self_service, grants_role, ...rest}: FormValues) => {
+    const submit = async ({
+        name, self_service_on, self_service, grants_role, expiry_webhook_on, expiry_webhook, ...rest
+    }: FormValues) => {
         const role = grants_role === "NONE" ? null : grants_role;
         const settings = {
             ...rest,
@@ -144,6 +151,7 @@ function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSa
             // the fields aren't there for blueprints that give access to the panel
             available_to_operators: !role && !!rest.available_to_operators,
             self_service: !role && self_service_on && self_service ? fromSelfServiceForm(self_service) : null,
+            expiry_webhook: expiry_webhook_on && expiry_webhook ? {...expiry_webhook, url: expiry_webhook.url.trim()} : null,
         };
 
         try {
@@ -167,6 +175,8 @@ function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSa
             grants_role: initial.grants_role ?? "NONE",
             self_service_on: !!initial.self_service,
             self_service: toSelfServiceForm(initial.self_service ?? NEW_SELF_SERVICE),
+            expiry_webhook_on: !!initial.expiry_webhook,
+            expiry_webhook: initial.expiry_webhook ?? {url: "", before: ["30d", "7d"]},
         }}>
             <Form.Item name="name" label="Name" rules={[{required: true, whitespace: true}]}>
                 <Input disabled={!!blueprint} autoComplete="off"/>
@@ -232,6 +242,17 @@ function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSa
             <Form.Item name="not_after" label="Default certificate validity" rules={[{required: true}]}
                        extra="Counted from the moment the user redeems the invitation.">
                 <DurationInput/>
+            </Form.Item>
+            <Form.Item name="spread_expiry" valuePropName="checked"
+                       extra="People who get their certificates on the same day then don't all lose access on the same day. Only certificates for 30 days or longer.">
+                <Checkbox>Shorten the validity by up to 10%, at random</Checkbox>
+            </Form.Item>
+            <Form.Item name="expiry_webhook_on" valuePropName="checked"
+                       extra="About certificates of this blueprint that aren't revoked.">
+                <Checkbox>Call a webhook before certificates expire</Checkbox>
+            </Form.Item>
+            <Form.Item noStyle dependencies={["expiry_webhook_on"]}>
+                {({getFieldValue}) => getFieldValue("expiry_webhook_on") && <ExpiryWebhookFields name="expiry_webhook"/>}
             </Form.Item>
             <Form.Item name="not_before" label="Certificate backdating"
                        rules={[{required: true}, {pattern: GO_DURATION, message: "Enter a duration, e.g. -1m or -1h30m"}]}

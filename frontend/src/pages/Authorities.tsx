@@ -1,8 +1,9 @@
-import {Alert, Card, Collapse, Descriptions, Flex, Skeleton, Tag} from "antd";
+import {Alert, App, Button, Card, Checkbox, Collapse, Descriptions, Flex, Form, Skeleton, Tag, Typography} from "antd";
 
-import {useAuthorities} from "../api/queries";
-import type {Authority} from "../api/types";
+import {useAuthorities, useCAExpiryWebhook, useMe, useSaveCAExpiryWebhook} from "../api/queries";
+import type {Authority, ExpiryWebhook} from "../api/types";
 import {CertificateDownloads, Contents, DESCRIPTIONS_PROPS, Mono} from "../components/CertificateContents";
+import {ExpiryWebhookFields} from "../components/ExpiryWebhook";
 import {Page, QueryError} from "../components/Page";
 import {StatusTag} from "../components/Tags";
 import {TimeText} from "../components/TimeText";
@@ -40,7 +41,53 @@ function AuthorityCard({cert}: { cert: Authority }) {
     );
 }
 
+interface WebhookForm {
+    on: boolean;
+    webhook?: ExpiryWebhook;
+}
+
+/** Who is told before these certificates expire. */
+function CAExpiryWebhook() {
+    const {message} = App.useApp();
+    const {data, error, isPending, refetch} = useCAExpiryWebhook(true);
+    const save = useSaveCAExpiryWebhook();
+    const [form] = Form.useForm<WebhookForm>();
+    const on = Form.useWatch("on", form);
+
+    if (isPending || error) {
+        return <QueryError error={error} onRetry={() => void refetch()}/>;
+    }
+
+    const submit = async ({webhook}: WebhookForm) => {
+        try {
+            await save.mutateAsync(on && webhook ? {...webhook, url: webhook.url.trim()} : null);
+            message.success("Saved");
+        } catch {
+            // shown below the form
+        }
+    };
+
+    return (
+        <Card title="Reminder">
+            <Typography.Paragraph type="secondary">
+                Nothing renews the CA's own certificates, and once one of them expires, no certificate works. Replacing them takes
+                time to prepare, so have somebody told early.
+            </Typography.Paragraph>
+            <Form<WebhookForm> form={form} layout="vertical" onFinish={submit} style={{maxWidth: 560}}
+                               initialValues={{on: !!data, webhook: data ?? {url: "", before: ["2y", "1y", "180d", "90d", "30d"]}}}>
+                <Form.Item name="on" valuePropName="checked"><Checkbox>Call a webhook before they expire</Checkbox></Form.Item>
+                {on && <ExpiryWebhookFields name="webhook"/>}
+                <Flex vertical gap={16} align="flex-start">
+                    {save.error && <Alert type="error" showIcon title={save.error.message}/>}
+                    <Button type="primary" htmlType="submit" loading={save.isPending}>Save</Button>
+                </Flex>
+            </Form>
+        </Card>
+    );
+}
+
 export default function Authorities() {
+    const {data: me} = useMe();
     const {data, error, isPending, refetch} = useAuthorities();
 
     return (
@@ -49,6 +96,7 @@ export default function Authorities() {
             <QueryError error={error} onRetry={() => void refetch()}/>
             {isPending && <Skeleton active/>}
             {data?.map((cert) => <AuthorityCard key={`${cert.type}/${cert.fingerprint_sha256}`} cert={cert}/>)}
+            {me?.role === "ADMIN" && <CAExpiryWebhook/>}
         </Page>
     );
 }

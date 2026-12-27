@@ -1144,6 +1144,11 @@ print(json.dumps([token(age) for age in (0, 14 * 60, 17 * 60, -300)]))
         out = self.dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", "--deep", check_rc=False)
         check(out.returncode == 0, out.stdout + out.stderr)
 
+    @step("the webapp doesn't start when Step CA has another root")
+    def another_root(self) -> None:
+        out = self.dc("run", "--rm", "-T", "-e", f"STEPCA_FINGERPRINT={'ab' * 32}", "webapp", check_rc=False, timeout=60)
+        check(out.returncode != 0 and "set STEPCA_FINGERPRINT to the" in out.stdout + out.stderr, (out.stdout + out.stderr)[-2000:])
+
     @step("backup, down -v, restore")
     def backup_and_restore(self) -> None:
         out = self.dc("--profile", "tools", "run", "--rm", "backup").stdout

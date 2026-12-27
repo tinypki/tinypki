@@ -115,7 +115,7 @@ function OfferCard({offer, onChoose}: { offer: Offer; onChoose: (offer: Offer) =
                         ...(offer.common_name ? [{key: "cn", label: "Name", children: offer.common_name}] : []),
                         ...(offer.subject_alt_names.length
                             ? [{key: "sans", label: "Alternative names", children: <Tags values={offer.subject_alt_names}/>}] : []),
-                        {key: "validity", label: "Validity", children: formatDuration(offer.not_after)},
+                        {key: "validity", label: "Validity", children: `up to ${formatDuration(offer.not_after)}`},
                     ]}/>
                 )}
                 {(offer.problem || error) && <Alert type="warning" showIcon title={error?.message ?? offer.problem}/>}
@@ -278,7 +278,7 @@ function RequestStep({init, onDone}: { init: RedeemInit; onDone: (bundle: Issued
             <Descriptions column={1} bordered size="small" items={[
                 ...(cn ? [{key: "cn", label: "Name", children: cn}] : []),
                 {key: "sans", label: "Alternative names", children: <Tags values={sans}/>},
-                {key: "validity", label: "Validity", children: formatDuration(not_after)},
+                {key: "validity", label: "Validity", children: `up to ${formatDuration(not_after)}`},
             ]}/>
             <Typography.Text>
                 {keygen_flow === "CLIENT_SIDE"

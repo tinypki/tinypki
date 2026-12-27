@@ -9,6 +9,8 @@ from ..dependencies import engine
 
 SETTING_STEPCA_ROOT = "stepca_root"
 SETTING_BOOTSTRAP = "bootstrap"
+# {"webhook": internal/expiry_webhooks.py's ExpiryWebhook or None}
+SETTING_CA_EXPIRY_WEBHOOK = "ca_expiry_webhook"
 
 
 def get_setting(key: str) -> Optional[dict]:

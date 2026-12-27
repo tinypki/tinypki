@@ -126,8 +126,25 @@ class TinyBlueprint(SQLModel, table=True):
     # who can get a certificate without an invitation, by signing in with an identity provider; the fields of
     # internal/self_service.py's SelfService
     self_service: Optional[dict] = Field(default=None, sa_column=Column(JSON(none_as_null=True), nullable=True))
+    # certificates for a month or longer are valid for up to a tenth less, at random (internal/duration.py)
+    spread_expiry: bool = Field(default=True, sa_column_kwargs={"server_default": "true"})
+    # who is told before its certificates expire; the fields of internal/expiry_webhooks.py's ExpiryWebhook
+    expiry_webhook: Optional[dict] = Field(default=None, sa_column=Column(JSON(none_as_null=True), nullable=True))
 
     jwk_provisioner: Optional["TinyJWKProvisioner"] = Relationship()
+
+
+class ExpiryNotice(SQLModel, table=True):
+    """That a webhook was told about a certificate that expires soon; see internal/expiry_webhooks.py."""
+    __tablename__ = "expirynotice"
+
+    # "ca" or "blueprint:<name>"
+    webhook: str = Field(primary_key=True)
+    fingerprint_sha256: str = Field(primary_key=True)
+    # for which of the webhook's times before the end, the last one
+    before_seconds: int = Field(sa_column=Column(BigInteger, nullable=False))
+    # when the certificate does, and this can be forgotten
+    expires_at: datetime = Field()
 
 
 class TinyInvitation(SQLModel, table=True):

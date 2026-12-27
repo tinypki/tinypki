@@ -1,4 +1,5 @@
 import re
+import secrets
 from decimal import Decimal
 
 # Go's units, and days and years, which Step CA doesn't know
@@ -46,6 +47,26 @@ def to_go_duration(s: str) -> str:
         return f"{hours.normalize():f}h"
 
     return re.sub(_PART, convert, s)
+
+
+# certificates for less than a month are renewed all the time anyway
+SPREAD_FROM = "30d"
+SPREAD_PART = 0.1
+
+
+def is_spread(validity: str) -> bool:
+    return parse_duration(validity) >= parse_duration(SPREAD_FROM)
+
+
+def spread_validity(validity: str, shortest: str) -> str:
+    """
+    A random duration, in whole minutes, that is up to a tenth shorter than the given one of at least SPREAD_FROM, but not
+    shorter than `shortest`. Certificates of people who got them on the same day then don't all expire on the same day.
+    """
+    seconds = parse_duration(validity)
+    longest_minutes = int(seconds // 60)
+    least_minutes = -int(-max(seconds * (1 - SPREAD_PART), parse_duration(shortest)) // 60)
+    return f"{longest_minutes - secrets.randbelow(max(longest_minutes - least_minutes, 0) + 1)}m"
 
 
 def shorter_duration(a: str, b: str) -> str:

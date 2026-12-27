@@ -116,6 +116,12 @@ export interface SelfService {
     max_certificates: number;
 }
 
+/** Is told about certificates that expire soon; see webapp/app/internal/expiry_webhooks.py. */
+export interface ExpiryWebhook {
+    url: string;
+    before: Duration[];
+}
+
 export interface BlueprintSettings {
     provisioner_name: string;
     not_before: string;
@@ -128,6 +134,10 @@ export interface BlueprintSettings {
     grants_role: PanelRole | null;
     available_to_operators: boolean;
     self_service: SelfService | null;
+    /** Certificates for 30 days or longer are valid for up to 10% less, at random. */
+    spread_expiry: boolean;
+    /** Operators always get null. */
+    expiry_webhook: ExpiryWebhook | null;
 }
 
 export interface Blueprint extends BlueprintSettings {

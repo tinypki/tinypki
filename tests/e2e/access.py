@@ -4,6 +4,7 @@ at the panel's address; certificates without access to the panel; operators; ide
 and blocked accounts, against mock_services.py.
 """
 import hashlib
+import hmac
 import http.client
 import ipaddress
 import json
@@ -16,6 +17,7 @@ import time
 import urllib.error
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 
 from browser import Browser, at_once
 from common import (ACCESS_ADMIN_HOST, ACCESS_ADMIN_PORT, ACCESS_HOST, ACCESS_HTTPS_PORT, ACCESS_HTTP_PORT, ACCESS_PROJECT,
@@ -41,6 +43,7 @@ services:
     environment:
       TINYPKI_TWILIO_API_URL: https://{MOCK_HOST}:{MOCK_PORT}
       TINYPKI_REDEEM_RATE_LIMIT: "1000"
+      TINYPKI_EXPIRY_CHECK_INTERVAL: "2"
   caddy-admin:
     networks:
       default:
@@ -951,6 +954,76 @@ asyncio.run(main())
         for protected in (self.adm, self.olga):
             check(code_of(revoke(protected, self.olga, 403)) == "PANEL_USER_PROTECTED", "panel user's certificate")
         revoke(fay, self.olga)
+
+    @step("webhooks about certificates that expire soon, and expiry dates apart from each other")
+    def expiry(self) -> None:
+        mock = Http(MOCK_URL, self.https.cafile)
+
+        def received(path: str) -> list[dict]:
+            return [h for h in mock.json("GET", "/control/hooks") if h["path"] == f"/hook/{path}"]
+
+        def issue(blueprint: str, name: str) -> Certificate:
+            code = self.invite(blueprint, **named(name))["redeem_code"]
+            return redeem_client_side(self.https, self.workdir, code, name, f"/CN={name}", f"DNS:{name}")
+
+        settings = {"provisioner_name": "tinypki", "subject_mode": "DEFAULT", "not_after": "2h", "available_to_operators": True}
+        self.admin("POST", "blueprints", 201, name="short", **settings)
+        first, revoked = issue("short", "first.lan"), issue("short", "revoked.lan")
+        self.admin("POST", "x509/revoke", serial_no=serial_of(revoked[0]), reason="superseded")
+        for wrong in ({"url": "ftp://x"}, {"before": ["2h"]}, {"before": []}):
+            self.admin("PUT", "blueprints/short", 422, **settings,
+                       expiry_webhook={"url": f"{MOCK_URL}/hook/a", "before": ["1h"], **wrong})
+        self.admin("PUT", "blueprints/short", **settings, expiry_webhook={"url": f"{MOCK_URL}/hook/a", "before": ["7199s"]})
+        wait_until(lambda: received("a"), "the webhook to be called", timeout=30)
+        body = json.loads(received("a")[0]["body"])
+        check([c["serial_no"] for c in body["certificates"]] == [serial_of(first[0])], f"only the one that isn't revoked: {body}")
+        check((body["event"], body["blueprint"]) == ("certificates_expiring", "short") and "first.lan" in body["text"], f"{body}")
+        secret = self.admin("POST", "webhooks/secret", url=f"{MOCK_URL}/hook/a")["secret"]
+        signature = hmac.new(secret.encode(), received("a")[0]["body"].encode(), hashlib.sha256).hexdigest()
+        check(received("a")[0]["signature"] == f"sha256={signature}", "signature")
+
+        # what a broken server didn't get is sent again
+        broken = {"url": f"{MOCK_URL}/hook/broken", "before": ["7199s", "7190s"]}
+        self.admin("PUT", "blueprints/short", **settings, expiry_webhook=broken)
+        wait_until(lambda: len(received("broken")) > 1, "the webhook to be called again", timeout=30)
+        out = self.dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", check_rc=False).stdout
+        check("aren't reported yet: 1 for blueprint:short" in out, out)
+        self.admin("PUT", "blueprints/short", **settings, expiry_webhook={**broken, "url": f"{MOCK_URL}/hook/b"})
+        wait_until(lambda: received("b"), "the other server to be told", timeout=30)
+        time.sleep(5)
+        check((len(received("a")), len(received("b"))) == (1, 1), "once for each time before the end")
+        for path, delivered in (("b", True), ("broken", False)):
+            answer = self.admin("POST", "webhooks/test", url=f"{MOCK_URL}/hook/{path}")
+            check(answer["delivered"] == delivered, f"test: {answer}")
+        # the address may be a secret
+        check(self.admin("GET", "webhooks/ca-expiry", 403, cert=self.olga)["error"]["code"] == "ADMIN_ROLE_REQUIRED", "for administrators")
+        seen = {b["name"]: b["expiry_webhook"] for b in self.admin("GET", "blueprints", cert=self.olga)["blueprints"]}
+        check(seen["short"] is None, f"an operator sees {seen}")
+
+        # Step CA's own certificates
+        check(self.admin("GET", "webhooks/ca-expiry") == {"webhook": None}, "nobody is told by default")
+        ends = [datetime.fromisoformat(a["time_not_after"] + "+00:00") for a in self.admin("GET", "x509/authorities")["authorities"]]
+        before = int((max(ends) - datetime.now(timezone.utc)).total_seconds()) + 30
+        self.admin("PUT", "webhooks/ca-expiry", webhook={"url": f"{MOCK_URL}/hook/ca", "before": [f"{before}s"]})
+        wait_until(lambda: received("ca"), "the webhook about the CA to be called", timeout=30)
+        body = json.loads(received("ca")[0]["body"])
+        check(body["event"] == "ca_certificates_expiring" and sorted(c["type"] for c in body["certificates"]) == ["INTERMEDIATE", "ROOT"],
+              f"{body}")
+        self.admin("PUT", "webhooks/ca-expiry", webhook=None)
+
+        # a year or up to a tenth less
+        self.admin("POST", "blueprints", 201, name="year", **{**settings, "not_after": "1y"})
+        exact = {**settings, "not_after": "1y", "spread_expiry": False}
+        self.admin("POST", "blueprints", 201, name="exact-year", **exact)
+        for blueprint in ("year", "exact-year"):
+            found = []
+            for n in range(5):
+                cert = self.admin("GET", f"x509/certs/{serial_of(issue(blueprint, f'{blueprint}-{n}.lan')[0])}")
+                found.append(datetime.fromisoformat(cert["time_not_after"]) - datetime.fromisoformat(cert["time_not_before"]))
+            year = timedelta(days=365)
+            least = year * 0.9 if blueprint == "year" else year
+            check(all(least - timedelta(seconds=5) <= f <= year + timedelta(seconds=5) for f in found), f"{blueprint}: {found}")
+            check((max(found) - min(found) > timedelta(minutes=2)) == (blueprint == "year"), f"{blueprint}: {found}")
 
     @step("blocking an account revokes its certificates")
     def blocking_an_account(self) -> None:

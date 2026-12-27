@@ -12,6 +12,8 @@ from ..internal.access import is_operator, operator_access
 from ..internal.admins import sign_in_provisioners
 from ..internal.api_examples import errors, examples
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
+from ..internal.duration import SPREAD_PART, is_spread, parse_duration
+from ..internal.expiry_webhooks import ExpiryWebhook
 from ..internal.features import Feature, check_any_enabled, check_kind_enabled
 from ..internal.gateway import check_not_in_groups
 from ..internal.identity import ATTRIBUTES
@@ -34,6 +36,8 @@ class BlueprintOut(BaseModel):
     grants_role: Optional[AdminRole] = Field(examples=[None])
     available_to_operators: bool = Field(examples=[True])
     self_service: Optional[SelfService] = Field()
+    spread_expiry: bool = Field(examples=[True])
+    expiry_webhook: Optional[ExpiryWebhook] = Field(description="Not shown to operators, because its address may contain a secret")
 
     model_config = {"from_attributes": True}
 
@@ -63,6 +67,12 @@ class BlueprintUpdateRequest(BaseModel):
     self_service: Optional[SelfService] = Field(
         default=None, description="Who can get a certificate without an invitation. null: nobody. Not with grants_role")
 
+    spread_expiry: bool = Field(
+        default=True, description="Certificates for 30 days or longer are valid for up to 10% less, at random, so that the ones of "
+                                  "people who got them on the same day don't expire on the same day")
+    expiry_webhook: Optional[ExpiryWebhook] = Field(
+        default=None, description="Is told about its certificates that aren't revoked before they expire. null: nobody is")
+
     # a misspelled or outdated field must not silently turn into a default
     model_config = {"extra": "forbid"}
 
@@ -83,6 +93,17 @@ class BlueprintUpdateRequest(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def check_expiry_webhook(self):
+        if self.expiry_webhook:
+            shortest = parse_duration(self.not_after) * (1 - SPREAD_PART if self.spread_expiry and is_spread(self.not_after) else 1)
+
+            if parse_duration(self.expiry_webhook.before[0]) >= shortest:
+                raise ValueError("expiry_webhook.before has to be shorter than the certificates' validity (not_after)"
+                                 + (", which may be 10% less with spread_expiry" if self.spread_expiry else ""))
+
+        return self
+
+    @model_validator(mode="after")
     def check_panel_access(self):
         if self.grants_role and (self.available_to_operators or self.self_service):
             raise ValueError("a blueprint that gives access to the panel is only for invitations by administrators: "
@@ -99,7 +120,8 @@ _EXAMPLES: dict[str, tuple[str, dict]] = {
     "regular": ("Certificates for employees", {
         "provisioner_name": "tinypki", "not_before": "-1m", "not_after": "1y", "invitation_validity": "7d",
         "key_algorithm": DEFAULT_KEY_ALGORITHM, "keygen_flow": "CLIENT_SIDE", "subject_mode": "SIMPLE_EMAIL",
-        "available_to_operators": True}),
+        "available_to_operators": True,
+        "expiry_webhook": {"url": "https://chat.example.com/hooks/abc", "before": ["30d", "7d"]}}),
     "github": ("Certificates for members of an organization on GitHub, without invitations", {
         "provisioner_name": "tinypki", "not_after": "30d", "self_service": {
             "provider": "GitHub", "common_name": "{username}", "subject_alt_names": ["email:{email}"],
@@ -178,7 +200,12 @@ def route_api_list_blueprints(
     if is_operator(request):
         query = query.where(TinyBlueprint.available_to_operators)
 
-    return ListBlueprintsResponse(blueprints=[BlueprintOut.model_validate(b) for b in session.exec(query).all()])
+    blueprints = [BlueprintOut.model_validate(b) for b in session.exec(query).all()]
+
+    if is_operator(request):
+        blueprints = [b.model_copy(update={"expiry_webhook": None}) for b in blueprints]
+
+    return ListBlueprintsResponse(blueprints=blueprints)
 
 
 @router.post("/api/blueprints", status_code=201, summary="Create a blueprint",

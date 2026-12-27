@@ -517,9 +517,49 @@ the browser (Firefox has a store of its own). TinyPKI keeps neither the key nor 
 
 ### When a certificate expires
 
-Certificates of collaborators aren't renewed, neither by TinyPKI nor with Step CA's own API, and TinyPKI **doesn't remind anybody**. Invite the person again before the date on the page
+Certificates of collaborators aren't renewed, neither by TinyPKI nor with Step CA's own API, and TinyPKI doesn't write to
+their owners. A blueprint can [call a webhook](#webhooks-about-expiring-certificates) in time, though. Invite the person again before the date on the page
 "Certificates"; the old certificate works until it expires. This goes for administrators too: when the last administrator's
 certificate has expired, `admin-link` [lets you in again](#panel-users).
+
+So that people who all got their certificates on the same day don't all lose access on the same day, certificates that would be valid for
+30 days or longer are valid for up to 10% less: a random number of minutes is taken off each. This goes for every blueprint, unless
+"Shorten the validity by up to 10%, at random" is turned off in it, and also for a validity that is set in an invitation.
+
+### Webhooks about expiring certificates
+
+TinyPKI can call an address of yours before certificates expire:
+
+* **"Call a webhook before certificates expire" in a blueprint** is about its certificates that aren't revoked, whether somebody was
+  invited or got them [without an invitation](#certificates-without-an-invitation). TinyPKI doesn't know whether somebody has
+  a newer certificate already, so the old one is reported too.
+* **"Reminder" on the page "CA certificates"** is about the root and the intermediate certificate of the CA itself.
+
+For each you choose up to five times before the end, such as 30 and 7 days, and a certificate is reported once for each. TinyPKI checks every
+10 minutes. If the server doesn't answer with a status from 200 to 299 within 15 seconds, TinyPKI tries again the next time, and `doctor`
+[shows](#checking-the-setup) what is waiting. A server may therefore get the same report twice. "Send a test" sends a request with the event `test`.
+
+The request is a `POST` with JSON, with at most 100 certificates in each:
+```json
+{
+  "event": "certificates_expiring",
+  "blueprint": "employees",
+  "time": "2026-06-01T08:00:00Z",
+  "text": "TinyPKI: 1 certificate of the blueprint \"employees\" expires soon.\n- janusz@example.com: 2026-06-30 10:15 UTC (in 29 days)",
+  "certificates": [{
+    "serial_no": "1234", "fingerprint_sha256": "ab12...", "subject_name": "CN=Janusz", "subject_alt_names": ["email:janusz@example.com"],
+    "time_not_before": "2025-07-05T10:14:00Z", "time_not_after": "2026-06-30T10:15:00Z",
+    "url": "https://admin.example.com:9443/certificates/1234"
+  }]
+}
+```
+For the CA's own certificates the event is `ca_certificates_expiring`, there is no `blueprint`, and each certificate has a `type` (`ROOT` or
+`INTERMEDIATE`) instead of `subject_alt_names` and `url`.
+
+Whoever knows the address could send such requests too. To tell TinyPKI's apart, compute the HMAC-SHA256 of the body with the secret that
+"Show signing secret" gives, and compare `sha256=` and its hexadecimal form with the header `X-TinyPKI-Signature`. The secret belongs to the
+address, and changes with it and with `TINYPKI_SECRET`. Operators see neither. The webapp has to be able to connect to the server, and redirects
+aren't followed. An `https://` server needs a certificate that the system or your Step CA vouches for.
 
 ## Verifying invited collaborators
 
@@ -791,6 +831,12 @@ that renew themselves need an [ACME provisioner](#acme-for-servers), or a new in
 `doctor` lists the names, blueprints and invitations that this concerns, and valid certificates that were probably renewed: **revoke the ones that
 shouldn't work**.
 
+### From 4.2 to 4.3
+
+New certificates for 30 days or longer are valid for up to 10% less than their blueprint says, at random, so that they
+[don't all expire on the same day](#when-a-certificate-expires). This goes for existing blueprints too. If something counts on the exact validity, turn it
+off in the blueprint. Certificates issued before don't change.
+
 ## Backup and restore
 
 ```
@@ -823,6 +869,117 @@ as PEM or DER. Operators see it too. Everybody else gets them, as PEM, from `htt
 `/public/api/intermediates.pem`.
 
 In the bundle both are valid for 10 years from the first start, and nothing renews them. No certificate works longer than they do.
+[A webhook](#webhooks-about-expiring-certificates) can remind you in time, and `doctor` warns two years before.
+
+### Replacing the CA's certificates
+
+A new root and a new intermediate certificate, both with new keys, take over in three stages. Certificates issued before keep working until
+they expire, and each stage needs only a restart of everything, which takes about a minute. TinyPKI has no command for it, because it's done once in
+several years. This is for `compose.yml`; in the [attach mode](attach.md), the same goes for your own Step CA, but nobody has tried it.
+
+**When to start.** No certificate works longer than the CA that issued it. So stage 2 has to come before the old CA has only as long left as your
+longest certificates are valid (up to 2 years by default), and stage 1 as much earlier as you need to give everybody the new root. With
+certificates for two years, begin three years before the end, and set [the webhook](#webhooks-about-expiring-certificates) to `3y`.
+
+If a key of the CA **has leaked**, don't wait between the stages: go through all three on the same day, and invite everybody again. Until stage 3,
+whoever has the key can make certificates that programs accept, though not TinyPKI's panel and services, which only know the ones that Step CA issued.
+
+After every stage, run `docker compose exec webapp python -m app.cli doctor --deep`. It has to find no errors.
+
+#### Stage 1: add the new root
+
+1. [Make a backup](#backup-and-restore).
+2. Create the new certificates and keys, for 10 years, and add the new root to the old one. Give them names that differ from the old ones, so that
+   people can tell them apart. The keys have to have the same password as the old ones, as they do here:
+   ```
+   docker compose exec -T ca sh -eu <<'EOF'
+   umask 077
+   cd /home/step
+   password=/run/secrets/ca/password
+   step certificate create "TinyPKI Root CA 2" certs/root_ca_2.crt secrets/root_ca_key_2 \
+     --profile root-ca --not-after 87600h --password-file $password
+   step certificate create "TinyPKI Intermediate CA 2" certs/intermediate_ca_2.crt secrets/intermediate_ca_key_2 \
+     --profile intermediate-ca --not-after 87599h --password-file $password \
+     --ca certs/root_ca_2.crt --ca-key secrets/root_ca_key_2 --ca-password-file $password
+   cp certs/root_ca.crt certs/root_ca_1.crt
+   cat certs/root_ca_1.crt certs/root_ca_2.crt > certs/root_ca.crt
+   EOF
+   ```
+3. Restart everything:
+   ```
+   docker compose down
+   docker compose up -d --wait
+   ```
+4. Give everybody the new root, **in addition to the old one**: browsers, systems, ACME clients, and programs that have the root in a file. Both
+   are on the page "CA certificates" and at `/public/api/roots.pem`. Services whose own certificate is checked with a CA that you
+   entered in the panel, and Step CA's X5C provisioners, need it there too.
+
+The old CA still issues all certificates, so whoever doesn't have the new root yet doesn't notice anything.
+
+#### Stage 2: issue with the new CA
+
+Once everybody has the new root:
+
+1. [Make a backup](#backup-and-restore).
+2. Let Step CA sign with the new key. The old intermediate certificate stays in the file, after the new one, for programs that send only their own
+   certificate:
+   ```
+   docker compose exec -T ca sh -eu <<'EOF'
+   umask 077
+   cd /home/step
+   cp certs/intermediate_ca.crt certs/intermediate_ca_1.crt
+   cp secrets/intermediate_ca_key secrets/intermediate_ca_key_1
+   cat certs/intermediate_ca_2.crt certs/intermediate_ca_1.crt > certs/intermediate_ca.crt
+   cp secrets/intermediate_ca_key_2 secrets/intermediate_ca_key
+   EOF
+   ```
+3. TinyPKI only trusts the root whose fingerprint it knows, which is still the old one. Get the fingerprint of the new one:
+   ```
+   docker compose exec -T ca step certificate fingerprint /home/step/certs/root_ca_2.crt
+   ```
+   and set it in `compose.override.yml`. It has to stay there from now on:
+   ```yaml
+   services:
+     webapp:
+       environment:
+         STEPCA_FINGERPRINT: <fingerprint>
+     bootstrap:
+       environment:
+         STEPCA_FINGERPRINT: <fingerprint>
+   ```
+4. Restart everything, as in stage 1.
+5. Make a new invitation for yourself and every other administrator, and redeem it. **In stage 3 the old certificates stop working**, also in the
+   panel.
+
+If the fingerprint is missing or wrong, `webapp` doesn't start, and its log (`docker compose logs webapp`) says that Step CA's root isn't the one that
+TinyPKI trusts. The panel and the services are down until you correct it and restart everything.
+
+From now on until stage 3:
+
+* The panel, the portal and services may go on using certificates of the old CA. New people therefore need both roots, and nobody may
+  remove the old one yet.
+* Step CA has only one CRL, and signs it with the new key. Programs that check the CRL themselves and insist on it, such as
+  `openssl verify -crl_check`, refuse certificates of the old CA. Invite the people who use such programs again right away. The panel and
+  [services](services.md) behind TinyPKI aren't affected: they don't use the CRL, and revoking an old certificate works there as before.
+
+#### Stage 3: remove the old CA
+
+Once the last certificate of the old CA has expired or been replaced:
+
+1. [Make a backup](#backup-and-restore).
+2. Remove the old certificates and keys:
+   ```
+   docker compose exec -T ca sh -eu <<'EOF'
+   umask 077
+   cd /home/step
+   cp certs/root_ca_2.crt certs/root_ca.crt
+   cp certs/intermediate_ca_2.crt certs/intermediate_ca.crt
+   cp secrets/root_ca_key_2 secrets/root_ca_key
+   rm certs/*_1.crt certs/*_2.crt secrets/*_key_1 secrets/*_key_2
+   EOF
+   ```
+3. Restart everything. TinyPKI obtains new certificates for the panel, the portal and the services that had old ones.
+4. Tell everybody to remove the old root. Backups from before contain the old keys.
 
 ## Configuring Step CA
 

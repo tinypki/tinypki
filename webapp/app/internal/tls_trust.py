@@ -11,7 +11,7 @@ logger = structlog.stdlib.get_logger(LOG_NAME)
 
 async def outbound_tls_context() -> ssl.SSLContext:
     """
-    For identity providers and mail servers: trusts public CAs and also this Step CA, because services in the same
+    For identity providers, mail servers and webhooks: trusts public CAs and also this Step CA, because services in the same
     network often have certificates from it.
     """
     context = ssl.create_default_context(cafile=certifi.where())
