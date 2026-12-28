@@ -31,7 +31,9 @@ GITHUB = {"kind": "OAUTH2", "client_id": "tinypki", "client_secret": "e2e:secret
           "authorization_url": f"{MOCK_URL}/github/authorize", "token_url": f"{MOCK_URL}/github/token",
           "data_urls": {n: f"{MOCK_URL}/github/api/{n}" for n in ("user", "emails", "orgs")},
           "mapping": {"id": "user.id", "username": "user.login", "email": "emails[?primary].email | [0]",
-                      "email_verified": "emails[?primary].verified | [0]", "groups": "orgs[].login"}}
+                      "email_verified": "emails[?primary].verified | [0]", "groups": "orgs[].id"}}
+# organizations at GitHub
+ORGS = {"staff": 101, "other": 102}
 OIDC = {"kind": "OIDC", "client_id": "tinypki", "client_secret": "e2e:secret/+", "scopes": "openid email",
         "issuer": f"{MOCK_URL}/oidc", "mapping": {"username": "preferred_username", "email": "email",
                                                   "email_verified": "email_verified", "department": "org.department"}}
@@ -77,7 +79,7 @@ def refused(response: dict, reason: str = "FEATURE_DISABLED") -> None:
 # --- people at the identity providers ---
 
 def gh_user(id_: int, login: str, *orgs: str, verified: bool = True) -> dict:
-    return {"user": {"id": id_, "login": login}, "orgs": [{"login": o} for o in orgs],
+    return {"user": {"id": id_, "login": login}, "orgs": [{"login": o, "id": ORGS[o]} for o in orgs],
             "emails": [{"email": "old@e2e.test", "primary": False, "verified": True},
                        {"email": f"{login}@e2e.test", "primary": True, "verified": verified}]}
 
@@ -277,13 +279,13 @@ class Access(Scenario):
         check("access_denied" in test_provider(browser, {"deny": True})["error"], "denied")
         # like a GitHub App in an organization: no scopes, and 404 for those who aren't members
         app = {**GITHUB, "scopes": "", "data_urls": {n: f"{MOCK_URL}/github/api/{n}" for n in ("user", "emails", "membership")},
-               "mapping": {**GITHUB["mapping"], "groups": "[membership][?state=='active'].organization.login"}}
+               "mapping": {**GITHUB["mapping"], "groups": "[membership][?state=='active'].organization.id"}}
         self.admin("POST", "identity-providers", 201, name="GitHub App", **app)
         check("scope" not in browser.json("POST", "/api/identity-providers/GitHub%20App/test", cert=self.adm)["url"], "empty scope")
-        for state, groups in (("active", ["staff"]), ("pending", []), (None, [])):
+        for state, groups in (("active", ["101"]), ("pending", []), (None, [])):
             user = gh_user(7, "gus")
             if state:
-                user["membership"] = {"state": state, "organization": {"login": "staff"}}
+                user["membership"] = {"state": state, "organization": {"login": "staff", "id": ORGS["staff"]}}
             result = test_provider(browser, user, "GitHub App")
             check(result["error"] is None and result["profile"]["groups"] == groups, f"membership {state}: {result}")
         user.pop("user")
@@ -299,7 +301,7 @@ class Access(Scenario):
     def blueprints(self) -> None:
         self.blueprint = {"provisioner_name": "tinypki", "not_after": "30d", "subject_mode": "DEFAULT"}
         self.members = {"provider": "GitHub", "common_name": "{username}", "subject_alt_names": ["email:{email}"],
-                        "conditions": [{"attribute": "groups", "values": ["staff", "Staff-IT"]}], "max_certificates": 2}
+                        "conditions": [{"attribute": "groups", "values": [str(ORGS["staff"]), "103"]}], "max_certificates": 2}
         for wrong, expect in (({"self_service": self.members, "grants_role": "OPERATOR"}, 422),
                               ({"available_to_operators": True, "grants_role": "OPERATOR"}, 422),
                               ({"self_service": {**self.members, "common_name": "everybody"}}, 422),
@@ -341,7 +343,10 @@ class Access(Scenario):
         check(other.sign_in({**self.ann, "user": {"id": 2, "login": "ann"}}, "GitHub")["offers"][0]["problem"], "taken name")
         check(code_of(other.redeem("POST", "start", 409, blueprint="members")) == "NAME_TAKEN", "taken name")
         other.sign_in(gh_user(3, "TinyAdmin", "staff"), "GitHub")
-        check(code_of(other.redeem("POST", "start", 409, blueprint="members")) == "NAME_TAKEN", "administrator's name")
+        check(code_of(other.redeem("POST", "start", 400, blueprint="members")) == "NAME_IS_ADMIN", "administrator's name")
+        # nobody owns a common name: another ann, with another address
+        other.sign_in({**gh_user(5, "ann", "staff"), "emails": [{"email": "ann5@e2e.test", "primary": True, "verified": True}]}, "GitHub")
+        other.redeem("POST", "start", blueprint="members")
         check(other.sign_in(gh_user(4, "dan", "other"), "GitHub")["offers"] == [], "not a member")
         check(code_of(other.redeem("POST", "start", 403, blueprint="members")) == "NOT_ELIGIBLE", "not a member")
 
@@ -405,8 +410,10 @@ class Access(Scenario):
             check(code_of(browser.redeem("POST", "verify-code", 400, step=id_, code=wrong)) == "CODE_WRONG", "wrong code")
         # somebody else who signs in with the same address can't use the code
         stranger = Browser(self.https)
-        stranger.sign_in({**self.zoe, "sub": "z-2"}, "Work / SSO")
-        check(code_of(stranger.redeem("POST", "verify-code", 400, step=id_, code=right)) == "CODE_EXPIRED", "stranger")
+        own_id = stranger.sign_in({**self.zoe, "sub": "z-2"}, "Work / SSO")["offers"][0]["steps"][0]["id"]
+        check(own_id != id_, "the id would tell that it's the same address")
+        check(code_of(stranger.redeem("POST", "verify-code", 404, step=id_, code=right)) == "OBJECT_NOT_FOUND", "another browser's id")
+        check(code_of(stranger.redeem("POST", "verify-code", 400, step=own_id, code=right)) == "CODE_EXPIRED", "stranger")
         browser.redeem("POST", "verify-code", 204, step=id_, code=right)
         check(code_of(browser.redeem("POST", "verify-code", 404, step=id_, code=right)) == "OBJECT_NOT_FOUND", "used code")
         browser.collect(self.workdir, "zoe", "/", "email:zoe@e2e.test", blueprint="it")
@@ -423,7 +430,7 @@ class Access(Scenario):
             session = Browser(self.https).sign_in({**self.zoe, "sub": "m-1", "userinfo": {"email": address, "email_verified": False}}, "Work / SSO")
             check(session["account"] is not None and session["offers"] == [], f"{address}: {session}")
         # the same with usernames
-        for username, expected in (("\u212aate", None), ("ka\u200bte", None), ("Kate", "Kate"), ("Łucja", "Łucja")):
+        for username, expected in (("\u212aate", None), ("ka\u200bte", None), (" kate", None), ("kate ", None), ("Kate", "Kate"), ("Łucja", "Łucja")):
             account = Browser(self.https).sign_in({**self.zoe, "sub": "m-2", "claims": {**self.zoe["claims"], "preferred_username": username}},
                                                   "Work / SSO")["account"]
             check(account["username"] == expected, f"{username!r}: {account}")
@@ -481,6 +488,33 @@ asyncio.run(main())
         check((yan_account()["blocked"], yan_account()["wrong_codes"]) == (False, 0), f"{yan_account()}")
         offer = own.redeem("GET", "session")["offers"][0]
         check((offer["steps"], offer["problem"]) == ([], None), f"unblocked: {offer}")
+
+    @step("wrong codes count for the address, whichever account enters them")
+    def wrong_codes_for_an_address(self) -> None:
+        address = "ceo@e2e.test"
+
+        def ready(number: int) -> tuple[Browser, str, str]:
+            # as if a minute had passed since the last code
+            self.dc("exec", "-T", "db", "psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "tinypki", "-c",
+                    f"UPDATE verificationcode SET created_at = created_at - interval '2 minutes' WHERE destination = 'email:{address}'")
+            b = Browser(self.https)
+            step_id = b.sign_in({"sub": f"c-{number}", "claims": {**self.zoe["claims"], "preferred_username": f"c{number}"},
+                                 "userinfo": {"email": address, "email_verified": False}}, "Work / SSO")["offers"][0]["steps"][0]["id"]
+            b.redeem("POST", "send-code", 204, step=step_id)
+            return b, step_id, b.sent_code(address)
+
+        def use_up(b: Browser, step_id: str, sent: str) -> None:
+            bad = "000000" if sent != "000000" else "000001"
+            for expect in (400, 400, 400, 400, 403):
+                b.redeem("POST", "verify-code", expect, step=step_id, code=bad)
+
+        use_up(*ready(1))
+        waiting, step_id, sent = ready(2)
+        use_up(*ready(3))
+        check(code_of(waiting.redeem("POST", "verify-code", 429, step=step_id, code=sent)) == "WRONG_CODE_LIMIT", "even the right code")
+        check(code_of(waiting.redeem("POST", "send-code", 429, step=step_id)) == "WRONG_CODE_LIMIT", "another code")
+        blocked = {a["subject"] for a in self.admin("GET", "accounts")["accounts"] if a["blocked"]}
+        check({"c-1", "c-3"} <= blocked and "c-2" not in blocked, f"it isn't this account's fault: {blocked}")
 
     def reachable(self, http: Http) -> bool:
         try:

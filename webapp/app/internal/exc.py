@@ -67,6 +67,7 @@ class TinyPKIErrorReason(Enum):
     TOO_MANY_WRONG_CODES = "Too many wrong codes were entered. This invitation can't be used any more: ask for a new one."
     CODE_TOO_SOON = "A code was sent a moment ago. Wait a minute before requesting another one."
     CODE_LIMIT = "Too many codes were sent today. Try again tomorrow or contact the administrator."
+    WRONG_CODE_LIMIT = "Too many wrong codes were entered for this address or number today. Try again tomorrow or contact the administrator."
     ALT_NAME_REQUIRED = "At least one Subject Alternative Name is required. The Common Name is only for showing."
     ADMIN_INVITATION_WITHOUT_IDENTITY = "An invitation to the panel needs a DNS or e-mail SAN to use as the user's identity."
     NOT_ON_EXTRANET = "This isn't available on the extranet. Use the address of the panel."

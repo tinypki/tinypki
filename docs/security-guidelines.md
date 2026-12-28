@@ -39,13 +39,17 @@
 8. An identity provider that a blueprint uses for self-service decides who gets certificates and with which names. Its
    administrators, and whoever takes over an account there, can get them without anybody at your side noticing.
    * Set conditions for every provider that isn't your own.
-   * On many services, users choose and change their username and full name themselves. TinyPKI doesn't give a name to a
-     second account while the first one has a valid certificate with it, but after that the name is free. Where it matters
+   * On many services, users choose and change their username and full name themselves. TinyPKI doesn't give an alternative name
+     to a second account while the first one has a valid certificate with it, but after that the name is free. Where it matters
      who somebody is, use `{email}` or `{id}`, which TinyPKI or the provider has verified.
    * TinyPKI recognizes people only by alternative names (SANs), which say whether they are an e-mail address or a DNS name.
-     The common name can look like either without being verified. Don't let other programs that accept these certificates
-     decide by it.
+     The common name can look like either without being verified, and several people can have the same. Don't let other
+     programs that accept these certificates decide by it.
    * Deleting an account at the provider doesn't revoke its certificates; block it in TinyPKI.
+   * In conditions, use what can't pass to somebody else, such as the [id of a GitHub organization](setup-guide.md#github) and
+     not its name.
+   * Issue collaborators' certificates through [a provisioner of their own](setup-guide.md#a-provisioner-for-people) that only allows
+     clients. With `tinypki`, they could pass for servers, too.
 
    Revoke certificates when collaborators leave, and review regularly who has access:
    [Offboarding and access reviews](setup-guide.md#offboarding-and-access-reviews).

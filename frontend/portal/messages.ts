@@ -33,6 +33,7 @@ export const MESSAGES = [
     "Too many wrong codes were entered. This invitation can't be used any more: ask for a new one.",
     "A code was sent a moment ago. Wait a minute before requesting another one.",
     "Too many codes were sent today. Try again tomorrow or contact the administrator.",
+    "Too many wrong codes were entered for this address or number today. Try again tomorrow or contact the administrator.",
     // webapp/app/internal/self_service.py
     "Your account's data can't be used in a certificate",
     // dmz/server.go

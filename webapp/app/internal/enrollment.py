@@ -48,8 +48,13 @@ CODE_ATTEMPTS = 5
 # attempts are counted for the invitation or the account: asking for another code, signing in again, or starting over in
 # another browser gives no new ones. With only a million codes, somebody who may go on would find the right one eventually.
 WRONG_CODES_LIMIT = 5
+# The same for one address or number in a day, whoever enters them. Somebody with many accounts at a provider that lets them
+# claim an address of somebody else could go on with the next account otherwise. More than the limit above, so that whoever
+# used up an invitation with typing errors can redeem a new one on the same day.
+WRONG_CODES_PER_DAY = 10
 
 _CODE_KEY = derive_key("verification-code/v1")
+_STEP_KEY = derive_key("step-id/v1")
 
 
 # Marks the answers to an administrator's test. Providers send everybody back to the portal, but the test's cookie belongs to
@@ -130,13 +135,17 @@ def enrollment_invitation(session: Session, enrollment: Enrollment) -> TinyInvit
 @dataclass
 class Step:
     """provider is given for signing in, destination (email:<address> or phone:<number>) for confirming with a code"""
+    enrollment_id: str
     provider: Optional[str] = None
     destination: Optional[str] = None
 
     @property
     def id(self) -> str:
-        """How the browser refers to a destination, which it may not know in full."""
-        return hashlib.sha256((self.destination or "").encode("utf-8")).hexdigest()[:16]
+        """
+        How the browser refers to a destination, which it may not know in full. With a key, because the few digits that the
+        hint leaves out could be found by trying them all.
+        """
+        return hmac.new(_STEP_KEY, f"{self.enrollment_id}\n{self.destination or ''}".encode("utf-8"), hashlib.sha256).hexdigest()[:16]
 
     @property
     def type(self) -> Literal["SIGN_IN", "EMAIL", "PHONE"]:
@@ -182,8 +191,9 @@ def _invitation_destinations(invitation: TinyInvitation) -> list[str]:
 def invitation_steps(enrollment: Enrollment, invitation: TinyInvitation) -> list[Step]:
     profile = enrollment_profile(enrollment)
     sign_in = invitation.sign_in or {}
-    steps = [Step(provider=sign_in["provider"])] if sign_in and not profile else []
-    return steps + [Step(destination=d) for d in _invitation_destinations(invitation) if not _is_proven(enrollment, profile, d)]
+    steps = [Step(enrollment.id, provider=sign_in["provider"])] if sign_in and not profile else []
+    return steps + [Step(enrollment.id, destination=d) for d in _invitation_destinations(invitation)
+                    if not _is_proven(enrollment, profile, d)]
 
 
 def self_service_steps(enrollment: Enrollment, profile: Profile, settings: SelfService) -> list[Step]:
@@ -195,7 +205,7 @@ def self_service_steps(enrollment: Enrollment, profile: Profile, settings: SelfS
                            "after a one-time code sent by e-mail has been entered, and your account has no e-mail address.")
 
     email = f"email:{profile.email}"
-    return [] if _is_proven(enrollment, profile, email) else [Step(destination=email)]
+    return [] if _is_proven(enrollment, profile, email) else [Step(enrollment.id, destination=email)]
 
 
 def is_code_confirmed(enrollment: Enrollment, invitation: TinyInvitation) -> bool:
@@ -250,8 +260,8 @@ def self_service_offers(session: Session, enrollment: Enrollment) -> list[Offer]
 
             # whether a name is taken is told only to somebody whose name it is
             if not offer.steps:
-                offer.problem = availability(session, account, blueprint.name, settings, offer.common_name,
-                                             offer.subject_alt_names, utc_now())
+                offer.problem = availability(session, account, blueprint.name, settings, offer.subject_alt_names,
+                                             utc_now())
         except TinyPKIError as e:
             offer.problem = e.message
 
@@ -377,12 +387,28 @@ def _find_step(session: Session, enrollment: Enrollment, step_id: str) -> str:
     raise TinyPKIError(404, TinyPKIErrorReason.OBJECT_NOT_FOUND)
 
 
+def _check_wrong_codes(session: Session, destination: str, now: datetime) -> int:
+    """
+    How many wrong codes were entered for a destination within a day; an error if no more may be. The caller has it locked.
+    Codes that were entered correctly in the end don't count: see check_verification_code().
+    """
+    wrong = session.exec(select(func.coalesce(func.sum(VerificationCode.attempts), 0)).where(
+        VerificationCode.destination == destination, VerificationCode.created_at > now - timedelta(days=1))).one()
+
+    if wrong >= WRONG_CODES_PER_DAY:
+        session.rollback()
+        raise TinyPKIError(429, TinyPKIErrorReason.WRONG_CODE_LIMIT)
+
+    return wrong
+
+
 async def send_verification_code(session: Session, enrollment: Enrollment, step_id: str) -> None:
     destination, now = _find_step(session, enrollment, step_id), utc_now()
 
     # Counted for the destination, whoever asks: nobody should be flooded with messages, and every code is a chance to guess.
     # Requests at the same time wait here until the first one has stored its code.
     lock(session, f"code:{destination}")
+    _check_wrong_codes(session, destination, now)
     count, last = session.exec(select(func.count(), func.max(VerificationCode.created_at)).where(
         VerificationCode.destination == destination, VerificationCode.created_at > now - timedelta(days=1))).one()
 
@@ -462,6 +488,10 @@ def check_verification_code(session: Session, enrollment: Enrollment, step_id: s
 
         account = lock_account(session, profile, _provider_of(enrollment), now)
 
+    # the same for the destination, for which others may be entering codes with other accounts
+    lock(session, f"code:{destination}")
+    wrong_before = _check_wrong_codes(session, destination, now)
+
     # counting the attempt and reading the code is one operation, so that parallel requests don't get more attempts
     stored = session.exec(
         update(VerificationCode)
@@ -484,14 +514,19 @@ def check_verification_code(session: Session, enrollment: Enrollment, step_id: s
         # in the same transaction as the last attempt: whoever is waiting for the lock must find it burnt or blocked
         if invitation and invitation.wrong_codes >= WRONG_CODES_LIMIT:
             _burn_invitation(session, invitation, now)
-            raise TinyPKIError(403, TinyPKIErrorReason.TOO_MANY_WRONG_CODES)
-        if account and account.wrong_codes >= WRONG_CODES_LIMIT:
+            error = TinyPKIError(403, TinyPKIErrorReason.TOO_MANY_WRONG_CODES)
+        elif account and account.wrong_codes >= WRONG_CODES_LIMIT:
             _block_account(session, account)
-            raise TinyPKIError(403, TinyPKIErrorReason.TOO_MANY_WRONG_CODES, "Too many wrong codes were entered. This account "
-                               "can't get certificates until the administrator unblocks it.")
+            error = TinyPKIError(403, TinyPKIErrorReason.TOO_MANY_WRONG_CODES, "Too many wrong codes were entered. This account "
+                                 "can't get certificates until the administrator unblocks it.")
+        else:
+            session.commit()
+            error = TinyPKIError(400, TinyPKIErrorReason.CODE_WRONG)
 
-        session.commit()
-        raise TinyPKIError(400, TinyPKIErrorReason.CODE_WRONG)
+        if wrong_before + 1 >= WRONG_CODES_PER_DAY:
+            audit("One-time codes refused for a day after too many wrong ones", destination=destination)
+
+        raise error
 
     if account and stored.attempts > 1:
         # Whoever received this code only mistyped it before, which mustn't add up over the years. Only wrong attempts at this
@@ -499,7 +534,8 @@ def check_verification_code(session: Session, enrollment: Enrollment, step_id: s
         account.wrong_codes = max(0, account.wrong_codes - (stored.attempts - 1))
         session.add(account)
 
-    session.exec(update(VerificationCode).where(VerificationCode.id == stored.id).values(expires_at=now))
+    # nor do they count for the destination any more
+    session.exec(update(VerificationCode).where(VerificationCode.id == stored.id).values(expires_at=now, attempts=0))
     session.refresh(enrollment)
     enrollment.verified = [*enrollment.verified, destination]
     session.add(enrollment)
@@ -537,7 +573,7 @@ async def complete_self_service(session: Session, enrollment: Enrollment, bluepr
         raise TinyPKIError(403, TinyPKIErrorReason.STEPS_MISSING)
 
     cn, sans = settings.names(profile)
-    check_available(session, find_account(session, profile), blueprint.name, settings, cn, sans, utc_now())
+    check_available(session, find_account(session, profile), blueprint.name, settings, sans, utc_now())
     account_id = save_account(session, profile, _provider_of(enrollment), utc_now()).id
 
     invitation, _ = await prepare_invitation(session, blueprint, cn, sans, validity=SELF_SERVICE_VALIDITY)
@@ -552,7 +588,7 @@ async def complete_self_service(session: Session, enrollment: Enrollment, bluepr
     # nor can the account be blocked in the meantime
     account = lock_account(session, profile, _provider_of(enrollment), utc_now())
     cancel_pending(session, account_id, blueprint_name=blueprint_name, commit=False)
-    check_available(session, account, blueprint_name, settings, cn, sans, utc_now())
+    check_available(session, account, blueprint_name, settings, sans, utc_now())
     add_invitation(session, invitation)
     audit("Certificate requested without an invitation", blueprint=blueprint_name, account_id=account_id,
           names=invitation_names(cn, sans))

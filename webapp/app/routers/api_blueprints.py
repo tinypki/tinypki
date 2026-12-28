@@ -125,7 +125,7 @@ _EXAMPLES: dict[str, tuple[str, dict]] = {
     "github": ("Certificates for members of an organization on GitHub, without invitations", {
         "provisioner_name": "tinypki", "not_after": "30d", "self_service": {
             "provider": "GitHub", "common_name": "{username}", "subject_alt_names": ["email:{email}"],
-            "conditions": [{"attribute": "groups", "operator": "ONE_OF", "values": ["example-org"]}],
+            "conditions": [{"attribute": "groups", "operator": "ONE_OF", "values": ["12345678"]}],
             "max_certificates": 3}}),
     "servers": ("Short-lived server certificates", {
         "provisioner_name": "tinypki", "not_before": "-1m", "not_after": "90d", "invitation_validity": "12h",

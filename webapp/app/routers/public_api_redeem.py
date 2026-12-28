@@ -376,7 +376,8 @@ class VerifyCodeRequest(SendCodeRequest):
 @router.post("/public/api/redeem/send-code", status_code=204, summary="Send a one-time code by e-mail or SMS",
              responses=errors(_SESSION_ERROR, (400, TinyPKIErrorReason.CHANNEL_NOT_CONFIGURED),
                               (404, TinyPKIErrorReason.OBJECT_NOT_FOUND), (429, TinyPKIErrorReason.CODE_TOO_SOON),
-                              (429, TinyPKIErrorReason.CODE_LIMIT), (502, TinyPKIErrorReason.MESSAGE_NOT_SENT)))
+                              (429, TinyPKIErrorReason.CODE_LIMIT), (429, TinyPKIErrorReason.WRONG_CODE_LIMIT),
+                              (502, TinyPKIErrorReason.MESSAGE_NOT_SENT)))
 @off_the_loop
 async def route_public_api_send_code(data: SendCodeRequest, request: Request, session: Session):
     """The code works for 10 minutes. One can be sent per minute and 10 per day to one address."""
@@ -387,12 +388,13 @@ async def route_public_api_send_code(data: SendCodeRequest, request: Request, se
 @router.post("/public/api/redeem/verify-code", status_code=204, summary="Confirm an e-mail address or a phone number",
              responses=errors(_SESSION_ERROR, (400, TinyPKIErrorReason.CODE_WRONG), (400, TinyPKIErrorReason.CODE_EXPIRED),
                               (403, TinyPKIErrorReason.TOO_MANY_WRONG_CODES), (403, TinyPKIErrorReason.ACCOUNT_BLOCKED),
-                              (404, TinyPKIErrorReason.OBJECT_NOT_FOUND)))
+                              (404, TinyPKIErrorReason.OBJECT_NOT_FOUND), (429, TinyPKIErrorReason.WRONG_CODE_LIMIT)))
 @off_the_loop
 def route_public_api_verify_code(data: VerifyCodeRequest, request: Request, session: Session):
     """
     After 5 wrong attempts at one code, a new one has to be sent. An invitation can't be used any more after 5 wrong codes
     altogether, whichever codes they were entered for. Without an invitation, the account that signed in is blocked instead.
+    After 10 wrong codes in a day for one address or number, whoever entered them, none is accepted or sent until the next day.
     """
     enrollment = get_enrollment(session, request, EnrollmentKind.INVITATION, EnrollmentKind.SELF_SERVICE)
     check_verification_code(session, enrollment, data.step, data.code)

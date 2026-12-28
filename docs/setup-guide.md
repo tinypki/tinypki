@@ -531,6 +531,21 @@ With `--email` or `--phone`, a one-time code is required too. It uses a blueprin
 signing in, allow one first with
 `python -m app.cli allow-sign-in <provisioner>`.
 
+### A provisioner for people
+
+Certificates of the provisioner `tinypki` are for clients and servers, because TinyPKI issues the ones of its own addresses through it. A
+collaborator's certificate could therefore pass for the server with the DNS name in it, to whoever trusts your CA. We recommend a provisioner
+of its own for collaborators, whose certificates are only for clients:
+
+1. Under "Provisioners", create one of the type JWK, for example `people`, with "Use it in TinyPKI". Set its longest validity to what
+   your blueprints need (it's 24 hours otherwise), and choose "Don't allow renewal".
+2. In its [certificate template](#certificate-templates), choose only "client", and this CA's CRL.
+3. Choose it in the blueprints for collaborators, with or without an invitation. Existing certificates don't change.
+4. [Services](services.md#whose-certificates-count) don't accept it by themselves: choose it under "Accepted provisioners" of each, and keep
+   `tinypki` there as long as certificates from it are in use, or for panel users.
+
+Don't allow signing in to the panel with it. Leave the blueprint `admin`, and others for panel users, with `tinypki`.
+
 ### Certificates without access to the panel
 
 Somebody who opens `https://TINYPKI_HOSTNAME` with a valid certificate sees that it works, and which
@@ -644,7 +659,8 @@ By default, whoever has the invitation code gets the certificate. An invitation 
 The recipient sees only a part of the address or number. Codes have 6 digits, work for 10 minutes and allow 5 attempts; one
 can be sent per minute, and 10 per day, to one address. An invitation can't be used any more after 5 wrong codes altogether,
 whichever codes they were entered for and from whichever browser: it's shown as failed, and you create a new one. Without an
-invitation, 5 wrong codes [block the account](#accounts) that signed in. What has been confirmed counts only in the browser that did it, for 30
+invitation, 5 wrong codes [block the account](#accounts) that signed in. After 10 wrong codes for one address or number within a day,
+whoever entered them, none is sent there or accepted until the next day. What has been confirmed counts only in the browser that did it, for 30
 minutes. If the identity provider vouches for the same e-mail address, no code is sent to it.
 
 E-mail needs an SMTP server, in `.env`:
@@ -715,9 +731,12 @@ There are two ways to connect it:
 A GitHub App needs no webhook, and these permissions, all read-only: "Members" of the organization and "Email addresses" of
 the account. Use the redirect URI as its callback URL, generate a client secret, and install the app in the organization.
 
-For a condition on the organization, use `groups` and its name as in `https://github.com/<name>`. If it's missing from
-`groups` of an OAuth app, the organization hasn't approved the app: an owner can do so in the organization's settings, under
-Third-party Access.
+For a condition on the organization, use `groups` and the organization's **numeric id**, such as `12345678`. "Test signing in" shows it
+next to the name, and so does `curl https://api.github.com/orgs/<name>`, as `id`. Don't use the name: when an organization
+is renamed, anybody can take the old one, and would meet the condition. The id never changes.
+
+If the organization is missing from `groups` of an OAuth app, it hasn't approved the app: an owner can do so in the
+organization's settings, under Third-party Access.
 
 ### Certificates without an invitation
 
@@ -739,7 +758,9 @@ A blueprint that is "Available without an invitation" gives certificates to coll
     are refused, because they could be the name of any host. Usernames that can't be a part of a DNS name, such as ones with `_`,
     `@` or spaces, get no certificate.
   * The **common name** is only shown, and gives access to nothing of TinyPKI's. Other programs may look at it.
-* A name can't be used if it's reserved, a panel user's, or in a valid certificate or a pending invitation of somebody else.
+* A name can't be used if it's reserved or a panel user's. An alternative name can't be used either while a valid certificate or a pending
+  invitation of somebody else has it. The common name may be the same: nobody verifies it.
+* Data with spaces around them, or with invisible characters, count as none, except in `{name}`: `"staff "` doesn't meet a condition on `staff`.
 * An account can have 3 valid certificates of the blueprint by default.
 
 Such a blueprint can't give access to the panel. Invitations with it work as with any other.

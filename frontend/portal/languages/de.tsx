@@ -164,6 +164,8 @@ export const de: Texts = {
             "Gerade wurde ein Code gesendet. Warten Sie eine Minute, bevor Sie einen weiteren anfordern.",
         "Too many codes were sent today. Try again tomorrow or contact the administrator.":
             "Heute wurden zu viele Codes gesendet. Versuchen Sie es morgen erneut oder wenden Sie sich an den Administrator.",
+        "Too many wrong codes were entered for this address or number today. Try again tomorrow or contact the administrator.":
+            "Für diese Adresse oder Nummer wurden heute zu viele falsche Codes eingegeben. Versuchen Sie es morgen erneut oder wenden Sie sich an den Administrator.",
         "Your account's data can't be used in a certificate": "Die Daten Ihres Kontos können nicht in einem Zertifikat verwendet werden",
         "TinyPKI doesn't answer at the moment. Try again later.": "TinyPKI antwortet momentan nicht. Versuchen Sie es später erneut.",
         "The server responded with HTTP": "Der Server antwortete mit HTTP",
