@@ -21,7 +21,7 @@ x-tinypki-env: &tinypki-env
   TINYPKI_SECRET_FILE: /run/secrets/webapp/tinypki_secret
   TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME:?set TINYPKI_HOSTNAME in .env}:${TINYPKI_PORTAL_PORT:-8443}"
   # the panel, which is apart from the extranet; see "Panel and extranet" in docs/setup-guide.md
-  TINYPKI_ADMIN_URL: "https://${TINYPKI_ADMIN_HOSTNAME:-admin.tinypki.localhost}:${TINYPKI_ADMIN_PORT:-14443}"
+  TINYPKI_ADMIN_URL: "https://${TINYPKI_ADMIN_HOSTNAME:-${TINYPKI_HOSTNAME:?set TINYPKI_HOSTNAME in .env}}:${TINYPKI_ADMIN_PORT:-14443}"
   # must equal crl.idpURL in Step CA's ca.json
   # where certificates say that the CRL is, without /<the CA's key identifier>.crl, which is always added. Plain HTTP, which every
   # program can use; see "CRL" in docs/setup-guide.md
@@ -195,10 +195,11 @@ services:
       <<: *healthcheck
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
 
-  # intranet: the panel and the API for administrators and operators. Reachable from this machine only, unless
-  # TINYPKI_ADMIN_BIND is set, e.g. to the machine's address in a VPN. Its configuration is all in this file
+  # intranet: the panel and the API for administrators and operators. Nobody gets in without a certificate, but it shouldn't stay open to the
+  # whole Internet: set TINYPKI_ADMIN_BIND, e.g. to the machine's address in a VPN, or limit the port with a firewall. See "Who can reach
+  # the panel" in docs/setup-guide.md. Its configuration is all in this file
   caddy-admin:
-    <<: *caddy
+    <<: [*caddy, *internet-facing]
     image: ghcr.io/tinypki/tinypki-caddy-admin:${TINYPKI_VERSION:-5}
     user: "10003:10001"
     logging: *logging
@@ -206,9 +207,9 @@ services:
     # /run/caddy is where Caddy is told to load its configuration again, by itself only
     tmpfs: ["/run/caddy:uid=10003,mode=0700", "/config/caddy:uid=10003,mode=0700", "/data/caddy:uid=10003,mode=0700"]
     environment:
-      TINYPKI_ADMIN_HOSTNAME: "${TINYPKI_ADMIN_HOSTNAME:-admin.tinypki.localhost}"
+      TINYPKI_ADMIN_HOSTNAME: "${TINYPKI_ADMIN_HOSTNAME:-${TINYPKI_HOSTNAME:?set TINYPKI_HOSTNAME in .env}}"
     ports:
-      - "${TINYPKI_ADMIN_BIND:-127.0.0.1}:${TINYPKI_ADMIN_PORT:-14443}:443"
+      - "${TINYPKI_ADMIN_BIND:+${TINYPKI_ADMIN_BIND}:}${TINYPKI_ADMIN_PORT:-14443}:443"
     volumes:
       - admin-files:/run/tinypki/admin:ro
       - type: volume
@@ -239,7 +240,7 @@ services:
       # its garbage collector doesn't know mem_limit by itself; Caddy's does
       GOMEMLIMIT: 400MiB
       # where an administrator's test of an identity provider goes on to
-      PORTAL_DMZ_ADMIN_URL: "https://${TINYPKI_ADMIN_HOSTNAME:-admin.tinypki.localhost}:${TINYPKI_ADMIN_PORT:-14443}"
+      PORTAL_DMZ_ADMIN_URL: "https://${TINYPKI_ADMIN_HOSTNAME:-${TINYPKI_HOSTNAME:?set TINYPKI_HOSTNAME in .env}}:${TINYPKI_ADMIN_PORT:-14443}"
       PORTAL_DMZ_WEBAPP_TOKEN_FILE: /run/secrets/portal-dmz/webapp_token
       PORTAL_DMZ_PORTAL_TOKEN_FILE: /run/secrets/portal-dmz/portal_token
     volumes:
@@ -427,8 +428,9 @@ networks:
   # caddy-admin, with what the panel consists of: the frontend and the webapp
   panel:
     internal: true
-  # caddy-admin with its published port
+  # caddy-admin with its published port; IPv6 as in edge
   intranet:
+    enable_ipv6: ${TINYPKI_IPV6:-false}
 
 volumes:
   secrets:

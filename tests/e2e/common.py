@@ -14,7 +14,7 @@ import urllib.request
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 HOST = "tinypki.localhost"  # the default hostnames
-ADMIN_HOST = "admin.tinypki.localhost"
+ADMIN_HOST = HOST  # by default. "access" has another one for the panel
 HTTPS_PORT = 19443
 ADMIN_PORT = 19449
 HTTP_PORT = 19080

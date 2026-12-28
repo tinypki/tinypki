@@ -3,12 +3,12 @@
 This is a map for everybody who wants to check whether what TinyPKI exposes to the Internet is secure: which programs answer there,
 which files decide what they do, and in what order to read them. It's little enough to read all of it.
 
-What isn't here is either not reachable from the Internet by default (the panel, Step CA, the database), or Caddy, Go and Python
+What isn't here is either not reachable from the Internet by default (Step CA, the database), or Caddy, Go and Python
 themselves, which TinyPKI uses as their maintainers publish them.
 
 ## What answers
 
-Only three containers publish ports for the Internet. All three are the official image of Caddy, unchanged, with one configuration file
+Three containers publish ports that are meant for the Internet, and a fourth one the panel's. All four are the official image of Caddy, unchanged, with one configuration file
 and one small program that starts Caddy. Of TinyPKI's own services, `caddy-portal` and `caddy-http` can only connect to
 `portal-dmz`, and `gateway` only to `gateway-dmz`. They aren't cut off
 from other networks: `gateway` has to reach the published services, and with `http-01`, Caddy has to reach the public CA.
@@ -18,20 +18,26 @@ from other networks: `gateway` has to reach the published services, and with `ht
 | 443 | `gateway` | the TLS handshake fails | [`caddy/gateway/Caddyfile`](../caddy/gateway/Caddyfile), and for each service [`service.caddy.j2`](../webapp/app/internal/service.caddy.j2) |
 | 8443 | `caddy-portal` | the portal, and a few endpoints of the API | [`caddy/portal/Caddyfile`](../caddy/portal/Caddyfile) |
 | 80 | `caddy-http` | the CRL, checks by a public CA, a redirect | [`caddy/http/Caddyfile`](../caddy/http/Caddyfile) |
+| 14443 | `caddy-admin` | the TLS handshake fails | [`caddy/admin/Caddyfile`](../caddy/admin/Caddyfile), then `webapp` |
+
+The panel's port is open after the installation, but [shouldn't stay so](setup-guide.md#who-can-reach-the-panel). Only the TLS handshake of Caddy
+is between it and everybody else: behind that, `caddy-admin` passes requests on to `webapp`, with the panel's token, and there is no small
+program in between. What follows is about the other three, unless it says something else.
 
 ```
 Internet ─┬─ 443   gateway ───────┬─ published services
           │                       └─ gateway-dmz ─ database
           │
           ├─ 8443  caddy-portal ──┬─ portal-dmz ─ webapp ─ Step CA, database
-          └─ 80    caddy-http ────┘
+          ├─ 80    caddy-http ────┘
+          └─ 14443 caddy-admin ──── webapp        (until you hide it)
 ```
 
 ## In what order to read it
 
 1. **[`compose.yml`](../compose.yml)**: `ports` says what is published, and `networks` who can connect to whom. Look at `gateway`,
    `caddy-portal`, `caddy-http`, `gateway-dmz`, `portal-dmz`, and at the end of the file.
-2. **The three Caddyfiles** in the table, about 50 lines each. Each one is complete and includes nothing from this repository, except that
+2. **The Caddyfiles** in the table, about 50 lines each. Each one is complete and includes nothing from this repository, except that
    the gateway's imports the services.
 3. **[`service.caddy.j2`](../webapp/app/internal/service.caddy.j2)**: what happens to a request to a published service.
    [`gateway_config.py`](../webapp/app/internal/gateway_config.py) fills it in, and refuses values that could change its meaning.
@@ -61,7 +67,7 @@ Internet ─┬─ 443   gateway ───────┬─ published services
 
 These are the promises. If you find a way around one of them, please [report it](../SECURITY.md).
 
-* Nobody gets an answer over HTTP on port 443 without a certificate of the CA, whatever hostname they ask for (`require_and_verify`, for
+* Nobody gets an answer over HTTP on ports 443 and 14443 without a certificate of the CA, whatever hostname they ask for (`require_and_verify`, for
   all of them).
 * `gateway` asks `gateway-dmz` about every request, before the service gets it (`forward_auth`). An open WebSocket is the exception: it's
   checked when it's opened.
@@ -71,7 +77,7 @@ These are the promises. If you find a way around one of them, please [report it]
   `X-TinyPKI-Proxy`, and the reverse proxy replaces that header.
 * `portal-dmz` lets nothing through that isn't in `endpoints.go`, and passes no request on as it came.
 * With the token of `portal-dmz`, `webapp` answers only what the portal needs, even if an administrator's certificate comes with the request.
-* Neither the three reverse proxies nor the two programs behind them have the key of the CA or the panel's token. Only `gateway-dmz` can
+* Neither the three reverse proxies nor the two programs behind them have the key of the CA or the panel's token (`caddy-admin` has the token). Only `gateway-dmz` can
   connect to the database, where it can read no secrets, and can only add audit events. None of them runs as root or has capabilities, and
   their file systems are read-only.
 

@@ -66,8 +66,10 @@
     [Before you publish a service](services.md#before-you-publish-a-service). Publishing a service opens a way from the Internet into your network, and every TinyPKI administrator can
     publish anything that `gateway` can reach: if that's too much, limit what this container can connect to with a firewall, or
     set `TINYPKI_DISABLE_GATEWAY`.
-13. Only the extranet needs to be reachable from the Internet. Keep the panel on a VPN or an SSH tunnel, as it is by default: see
-    [Panel and extranet](setup-guide.md#panel-and-extranet). The parts that face the Internet can't connect to `webapp`, Step CA and the
+13. Only the extranet needs to be reachable from the Internet. **The panel is, too, after the installation, and shouldn't stay so**: hide it
+    behind a VPN, or at least let a firewall allow only certain addresses. See
+    [Who can reach the panel](setup-guide.md#who-can-reach-the-panel). A client certificate is needed in any case, but `caddy-admin` has the
+    panel's token and a connection to `webapp`, so whoever took it over would control TinyPKI. The parts of the extranet can't connect to `webapp`, Step CA and the
     database, only to [`portal-dmz` and `gateway-dmz`](setup-guide.md#between-the-internet-and-tinypki). Don't connect them to its other networks. Whoever took one of them over
     could still see what passes through it:
     * `caddy-portal` or `portal-dmz`: codes of invitations and keys of certificates that the server generates. They could also exchange

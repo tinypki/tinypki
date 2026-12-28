@@ -155,7 +155,7 @@ class Bundle(Scenario):
 
     @step("a flood from outside has limits")
     def flood_limits(self) -> None:
-        for service, memory in {"caddy-portal": 512, "gateway": 512, "caddy-http": 512, "portal-dmz": 512, "gateway-dmz": 512, "webapp": 1024,
+        for service, memory in {"caddy-portal": 512, "gateway": 512, "caddy-http": 512, "caddy-admin": 512, "portal-dmz": 512, "gateway-dmz": 512, "webapp": 1024,
                                 "db": 0}.items():
             host = json.loads(run(["docker", "inspect", self.dc("ps", "-q", service).stdout.strip()]).stdout)[0]["HostConfig"]
             check(host["Memory"] == memory << 20 and host["LogConfig"]["Config"].get("max-size") == ("100m" if service == "gateway" else "20m"),
@@ -324,7 +324,7 @@ for right, tables in (("SELECT", READS), ("INSERT", ADDS)):
 
         # without any services published, there is nothing to see at their port
         services = Http(f"https://{HOST}:{SERVICES_PORT}", None)
-        for name in (HOST, ADMIN_HOST, "anything.test"):
+        for name in (HOST, "anything.test"):
             check(no_answer(services, hostname=name), f"{name} at the services' port")
         check_gateway(self.dc)
         # plain HTTP has the CRL, and otherwise answers the same for every hostname and path; nobody waits for a public CA here
@@ -332,11 +332,10 @@ for right, tables in (("SELECT", READS), ("INSERT", ADDS)):
             status, content, received = self.http.request("GET", self.crl_path, headers={"Host": HOST, **headers})
             check(status == 200 and received["Content-Type"] == "application/pkix-crl"
                   and content == self.https.request("GET", self.crl_path)[1], f"the CRL over plain HTTP: {status} {content[:200]!r}")
-        for name in (HOST, ADMIN_HOST, "anything.test"):
+        for name in (HOST, "anything.test"):
             for path in ("/", "/a%2F..//b?c=%20d", "/public/api/crl", "/public/api/crl/", f"{self.crl_path}/", "/public/api/roots.pem", "/.well-known/acme-challenge/x"):
                 check(redirected(self.http, path, SERVICES_PORT, name), f"plain HTTP: {name}, {path}")
-        for name in (ADMIN_HOST, "anything.test"):
-            check(redirected(self.http, self.crl_path, SERVICES_PORT, name), f"the CRL at {name}")
+        check(redirected(self.http, self.crl_path, SERVICES_PORT, "anything.test"), "the CRL at another hostname")
         # one of another CA, and no address without a CA
         for path in (f"/public/api/crl/{'ab' * 20}.crl", "/public/api/crl", "/public/api/crl/x.crl"):
             check(self.https.request("GET", path)[0] == 404, path)
@@ -767,7 +766,7 @@ for right, tables in (("SELECT", READS), ("INSERT", ADDS)):
     @step("name policy and Step CA's administrators")
     def name_policy_and_step_ca_administrators(self) -> None:
         required = [n["name"] for n in self.ca("GET", "/policy")["required_names"]]
-        check(set(required) == {"step", "tinypki-admin", HOST, ADMIN_HOST}, f"required names: {required}")
+        check(set(required) == {"step", "tinypki-admin", HOST}, f"required names: {required}")
         self.ca("PUT", "/policy", 400, x509={"allow": {"dns": ["*.lan"]}})  # locks out Step CA's administrators
         self.ca("PUT", "/policy", 400, x509={"deny": {"common_names": ["tinypki-admin"]}})  # Step CA doesn't notice
         check(self.ca("GET", "/policy")["policy"] is None, "the policy must be reverted")

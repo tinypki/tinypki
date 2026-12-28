@@ -4,7 +4,7 @@ mock_dns.py.
 """
 import os
 
-from common import (ADMIN_HOST, Certificate, Http, ROOT, Scenario, TinyPKI, WILDCARD_ADMIN_PORT, WILDCARD_DOMAIN,
+from common import (Certificate, Http, ROOT, Scenario, TinyPKI, WILDCARD_ADMIN_PORT, WILDCARD_DOMAIN,
                     WILDCARD_HOST, WILDCARD_HTTPS_PORT, WILDCARD_HTTP_PORT, WILDCARD_PROJECT, WILDCARD_SERVICES_PORT,
                     WILDCARD_SERVICE_HOST, check, check_gateway, invitation_code, log, no_answer, openssl, redeem_client_side,
                     redirected, run, server_cert, server_serial, step, wait_until)
@@ -49,7 +49,7 @@ class Wildcard(Scenario):
             "TINYPKI_PUBLIC_ACME": "https://ca:9000/acme/public/directory", "TINYPKI_PUBLIC_ACME_CHALLENGE": "dns-01",
             "TINYPKI_WILDCARD_DOMAIN": WILDCARD_DOMAIN, "TINYPKI_DNS_PROVIDER": "httpreq",
             "TINYPKI_DNS_CREDENTIALS_FILE": credentials}, override=_OVERRIDE)
-        self.https = TinyPKI(f"https://{WILDCARD_HOST}:{WILDCARD_HTTPS_PORT}", f"https://{ADMIN_HOST}:{WILDCARD_ADMIN_PORT}")
+        self.https = TinyPKI(f"https://{WILDCARD_HOST}:{WILDCARD_HTTPS_PORT}", f"https://{WILDCARD_HOST}:{WILDCARD_ADMIN_PORT}")
 
     def show_logs(self) -> None:
         for name in ("wildcard", "gateway", "caddy-portal", "ca", "webapp"):

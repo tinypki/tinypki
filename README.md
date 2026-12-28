@@ -30,7 +30,7 @@ the bundled one or one that you already have.
   revoke certificates; revocation takes effect within seconds;
 * Step CA configuration - manage JWK and ACME provisioners, webhooks, the name policy and Step CA's administrators;
 * ACME - servers obtain and renew certificates automatically, once you create an ACME provisioner;
-* Panel and extranet - the panel has an address of its own that stays in your network or VPN; the Internet only sees where
+* Panel and extranet - the panel has a port of its own, which you can keep in your network or VPN; the Internet then only sees where
   collaborators redeem invitations, behind small programs that check every request, and the services you publish;
 * Services - publish internal websites on the extranet, for chosen collaborators and groups only: access is decided by their
   certificate, checked with every request;
@@ -57,8 +57,9 @@ docker compose logs bootstrap
 once the CA exists. It needs Docker Engine 26 and Docker Compose 2.26, or later.
 
 Collaborators get their certificates at `https://pki.example.lan:8443`; published services are on port 443, and port 80 has the
-[CRL](docs/setup-guide.md#crl) and otherwise only redirects. The panel is at `https://admin.tinypki.localhost:14443`, reachable from the same machine only; see
-[Panel and extranet](docs/setup-guide.md#panel-and-extranet) to open it from elsewhere.
+[CRL](docs/setup-guide.md#crl) and otherwise only redirects. The panel is at `https://pki.example.lan:14443`, only with
+an administrator's certificate. Don't leave it open to the whole Internet: see
+[Who can reach the panel](docs/setup-guide.md#who-can-reach-the-panel).
 
 The last command prints the setup link and code for the first administrator. See the [Demo Guide](docs/demo-guide.md)
 for the details. The images are published to `ghcr.io/tinypki/`. `TINYPKI_VERSION` in `.env` chooses the

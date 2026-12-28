@@ -14,12 +14,12 @@ TINYPKI_HOSTNAME=pki.example.lan
 TINYPKI_CA_NAME=Example Ltd
 ```
 The address where collaborators get certificates, the CRL distribution point and Step CA's CRL Issuing Distribution Point follow
-from the hostname. The panel has [an address of its own](#panel-and-extranet). The rest is optional:
+from the hostname. The panel has the same hostname and [a port of its own](#panel-and-extranet). The rest is optional:
 
 | Variable | Default | |
 |---|---|---|
 | `TINYPKI_HOSTNAME` | `tinypki.localhost` | see [Hostname](#hostname) |
-| `TINYPKI_ADMIN_HOSTNAME`, `TINYPKI_ADMIN_BIND`, `TINYPKI_ADMIN_PORT` | `admin.tinypki.localhost`, `127.0.0.1`, `14443` | see [Panel and extranet](#panel-and-extranet) |
+| `TINYPKI_ADMIN_HOSTNAME`, `TINYPKI_ADMIN_BIND`, `TINYPKI_ADMIN_PORT` | the same as `TINYPKI_HOSTNAME`, all addresses, `14443` | see [Who can reach the panel](#who-can-reach-the-panel) |
 | `TINYPKI_VERSION` | `5` | the version of the images, see [Updating](#updating) |
 | `TINYPKI_CA_NAME` | `TinyPKI` | see [Name of the CA](#name-of-the-ca) |
 | `TINYPKI_SERVICES_PORT`, `TINYPKI_PORTAL_PORT`, `TINYPKI_HTTP_PORT`, `TINYPKI_SERVICES_BIND`, `TINYPKI_PORTAL_BIND` | `443`, `8443`, `80` | see [Ports](#ports) |
@@ -50,33 +50,57 @@ TinyPKI has three addresses, each with a reverse proxy of its own (all are Caddy
 | Service in `compose.yml` | `caddy-portal` | `gateway` | `caddy-admin` |
 
 The first two are the *extranet*. Neither can connect to TinyPKI itself, only to a small program in front of it, see [below](#between-the-internet-and-tinypki).
+The panel has nothing like that: `caddy-admin` passes everything on to `webapp`, for everybody who has a certificate of your CA.
 
 Without a valid certificate, the browser shows an error of its own instead of the panel, such as `ERR_BAD_SSL_CLIENT_AUTH_CERT`. If you
 have just imported your certificate, or once chose "Cancel" when asked for it, restart the browser.
 
-The panel listens on `127.0.0.1` by default, so only the machine that runs TinyPKI can reach it. To open it from elsewhere,
-either
+#### Who can reach the panel
 
-* use an SSH tunnel, with the same port at both ends: `ssh -L 14443:127.0.0.1:14443 <server>`. The default hostname,
-  `admin.tinypki.localhost`, then works in your browser without DNS;
-* or, for several administrators, let it listen on the server's address in a VPN, such as WireGuard, and add a name for it to
-  DNS (or `/etc/hosts`):
-  ```
-  TINYPKI_ADMIN_BIND=10.8.0.1
-  TINYPKI_ADMIN_HOSTNAME=pki-admin.example.lan
-  ```
+By default, the panel listens on all addresses of the machine, on port `14443`, so that you can set TinyPKI up from anywhere. Without a
+certificate of your CA, nobody gets further than Caddy's TLS handshake.
 
-To have the panel on the Internet too, set `TINYPKI_ADMIN_BIND=0.0.0.0`. `TINYPKI_ADMIN_HOSTNAME` may be the same as
-`TINYPKI_HOSTNAME`, because the port is another one. Everybody can then connect to it, but gets no further than Caddy without
-a certificate of your CA.
+> [!IMPORTANT]
+> **Don't leave the panel open to the whole Internet.** Whoever gets into it controls the CA, and one error in Caddy or in TinyPKI, or one stolen
+> certificate of an administrator, could be enough. Hide it at once, or limit it to certain addresses at first and hide it later.
 
-> [!NOTE]
-> Docker publishes ports past the firewall rules of `ufw` and `firewalld`. `TINYPKI_ADMIN_BIND` decides who can reach the
-> panel, not these rules.
+From the best way to the least one can do:
+
+1. **A VPN**, such as WireGuard. Let the panel listen only on the server's address in it, and add a name for that address to DNS (or
+   `/etc/hosts`):
+   ```
+   TINYPKI_ADMIN_BIND=10.8.0.1
+   TINYPKI_ADMIN_HOSTNAME=pki-admin.example.lan
+   ```
+2. **Only the server itself**, with an SSH tunnel for the one who needs it. The name `admin.tinypki.localhost` works in browsers without DNS:
+   ```
+   TINYPKI_ADMIN_BIND=127.0.0.1
+   TINYPKI_ADMIN_HOSTNAME=admin.tinypki.localhost
+   ```
+   ```
+   ssh -L 14443:127.0.0.1:14443 <server>
+   ```
+3. **A firewall that allows only certain addresses** to connect to port `14443`, such as your office's. Use the one of your hosting provider, in
+   front of the server, if it has one.
+
+After changing `.env`, run `docker compose up -d`.
+
+> [!WARNING]
+> Docker publishes ports past the rules of `ufw` and `firewalld`: a rule there that closes port `14443` has no effect. On the server itself, the
+> rules have to be in the chain [`DOCKER-USER`](https://docs.docker.com/engine/network/packet-filtering-firewalls/), for example, to allow only
+> `203.0.113.7`:
+> ```
+> iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 14443 --ctdir ORIGINAL -j DROP
+> iptables -I DOCKER-USER -p tcp -s 203.0.113.7 -m conntrack --ctorigdstport 14443 --ctdir ORIGINAL -j RETURN
+> ```
+> They are gone after a restart of the machine unless you save them, and IPv6 needs its own, with `ip6tables`. Check from another address that the
+> port is closed.
+
+With another hostname than the portal's, the panel's name has to be in DNS too. Its certificate is always from your own CA.
 
 ### Between the Internet and TinyPKI
 
-The reverse proxies that face the Internet can't connect to `webapp`. Behind them are two small programs, each for one purpose:
+The reverse proxies of the extranet can't connect to `webapp`. Behind them are two small programs, each for one purpose:
 ```
 Internet ─┬─ caddy-portal ─┬─ portal-dmz ─ webapp ─ Step CA, database
           ├─ caddy-http ───┘
@@ -118,7 +142,7 @@ Each service of the bundle is only in the Docker networks that it needs:
 |---|---|---|
 | `database` | `db`, and what uses it: `ca`, `webapp`, `bootstrap`, `backup` | no |
 | `panel` | `caddy-admin`, and what it publishes: `frontend`, `webapp` | no |
-| `intranet` | `caddy-admin` with its published port | yes |
+| `intranet` | `caddy-admin` with its published port, apart from the extranet | yes |
 | `gateway-database` | `gateway-dmz`, `db` | no |
 | `gateway-dmz` | `gateway`, `gateway-dmz` | no |
 | `portal-dmz` | `portal-dmz`, `webapp` | no |
@@ -151,18 +175,16 @@ share one limit of requests to the portal, the logs don't tell them apart, and [
 own network.
 
 It needs Docker 27 or later, and a system with IPv6. If `docker compose up` says `could not find an available, non-overlapping
-IPv6 address pool` or `Cannot read IPv6 setup for bridge`, one of them is missing. Compose creates the network `edge` anew when you
-change the setting, so services are interrupted for a moment.
-
-It's for the extranet. The panel's `caddy-admin` still sees IPv6 addresses this way.
+IPv6 address pool` or `Cannot read IPv6 setup for bridge`, one of them is missing. Compose creates the networks `edge` and `intranet` anew when
+you change the setting, so services and the panel are interrupted for a moment.
 
 ### Limits
 
 A flood of requests from the Internet shouldn't take the whole machine. The compose files limit:
 
-* **memory**: 512 MB each for `caddy-portal`, `gateway`, `caddy-http`, `portal-dmz` and `gateway-dmz`, and 1 GB for `webapp`. What needs more is
+* **memory**: 512 MB each for `caddy-portal`, `gateway`, `caddy-http`, `caddy-admin`, `portal-dmz` and `gateway-dmz`, and 1 GB for `webapp`. What needs more is
   restarted;
-* **processor time**: `caddy-portal`, `gateway`, `caddy-http`, `portal-dmz` and `gateway-dmz` get a quarter of the usual share when there isn't enough for
+* **processor time**: `caddy-portal`, `gateway`, `caddy-http`, `caddy-admin`, `portal-dmz` and `gateway-dmz` get a quarter of the usual share when there isn't enough for
   all, and as much as they like otherwise;
 * **logs**: 100 MB per service, in Docker's `json-file` format.
 
@@ -189,11 +211,12 @@ certificate; `ca` then logs a warning if the variable has another value.
 | `443` | `gateway` | [published services](services.md); nobody gets in without a client certificate | `TINYPKI_SERVICES_PORT`, `TINYPKI_SERVICES_BIND` |
 | `8443` | `caddy-portal` | the portal, for everybody: invitations, signing in, the CRL | `TINYPKI_PORTAL_PORT`, `TINYPKI_PORTAL_BIND` |
 | `80` | `caddy-http` | the [CRL](#crl) and checks by [a public CA](#certificates-of-tinypkis-addresses); everything else is redirected to port 443 | `TINYPKI_HTTP_PORT` |
-| `14443` on `127.0.0.1` | `caddy-admin` | the panel | `TINYPKI_ADMIN_PORT`, `TINYPKI_ADMIN_BIND` |
+| `14443` | `caddy-admin` | the panel, only for administrators and operators; [hide it](#who-can-reach-the-panel) | `TINYPKI_ADMIN_PORT`, `TINYPKI_ADMIN_BIND` |
 | `9000` on `127.0.0.1` | none: Step CA itself | [Step CLI](#step-cli) and [ACME](#acme-for-servers) | `STEPCA_PORT`, `STEPCA_BIND` |
 
 Open 443, 8443 and 80 to the Internet, the last one for programs that check certificates with the CRL, for certificates with
-`http-01` and for the redirect. Without `..._BIND` the first three are open on all addresses of the machine.
+`http-01` and for the redirect. Don't open 14443 to everybody:
+see [Who can reach the panel](#who-can-reach-the-panel). Without `..._BIND` the first four are open on all addresses of the machine.
 
 The reverse proxies are four programs, not one, so that an error in one of them can't open another one's doors. If Caddy ever mixed up
 hostnames, for example, port 443 would still refuse everybody without a certificate, because it knows no hostname where that is
@@ -499,8 +522,8 @@ doesn't match.
 2. Download `https://tinypki.localhost:8443/public/api/roots.pem`, check its fingerprint against the logs and import it
    as a trusted root CA in your system/browser.
 3. Import the administrator certificate as a client certificate in your system/browser.
-4. Visit the panel, `https://admin.tinypki.localhost:14443`, and select your client certificate. It's reachable only from the
-   machine that runs TinyPKI until you change that: see [Panel and extranet](#panel-and-extranet).
+4. Visit the panel, `https://tinypki.localhost:14443`, and select your client certificate.
+5. Decide [who can reach the panel](#who-can-reach-the-panel). Until then, it's everybody who can connect to the machine.
 
 > [!TIP]
 > Browsers remember that no certificate was chosen before. If yours doesn't ask for the new one, restart it (close all
