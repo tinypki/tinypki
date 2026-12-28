@@ -1,8 +1,11 @@
-from fastapi import APIRouter, Response
+from typing import Annotated
+
+from fastapi import APIRouter, Path, Response
 
 from ..internal.api_examples import INTERMEDIATE_PEM, ROOT_PEM, errors
 from ..internal.cached_upstream import CachedUpstreamResponse, cached_upstream_request
-from ..internal.exc import TinyPKIErrorReason
+from ..internal.crl import crl_issuer
+from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 
 router = APIRouter()
 
@@ -22,7 +25,7 @@ def _common_make_response(data: CachedUpstreamResponse):
 
 
 @router.get(
-    "/public/api/crl",
+    "/public/api/crl/{issuer}.crl",
     response_class=Response,
     summary="Download Certificate Revocation List (CRL)",
     responses={
@@ -31,11 +34,21 @@ def _common_make_response(data: CachedUpstreamResponse):
                            "Proxied and cached from the upstream Step CA.",
             "content": {"application/pkix-crl": {"schema": {"type": "string", "format": "binary"}}},
         },
+        **errors((404, TinyPKIErrorReason.OBJECT_NOT_FOUND)),
         **_ERRORS,
     }
 )
-async def route_public_api_crl():
-    return _common_make_response(await cached_upstream_request("/1.0/crl"))
+async def route_public_api_crl(issuer: Annotated[str, Path(
+        examples=["73efb6c8f421536e3757ab56219a0c03fe0fe51c"],
+        description="Key identifier of the CA that signed the CRL, in hexadecimal: the Authority Key Identifier of its certificates. "
+                    "Certificates contain the complete address")]):
+    crl = await cached_upstream_request("/1.0/crl")
+
+    # never the CRL of another CA: whoever checks a certificate with it would take it for one that isn't revoked, or refuse it
+    if issuer != crl_issuer(crl.body):
+        raise TinyPKIError(404, TinyPKIErrorReason.OBJECT_NOT_FOUND, "There is no CRL of this CA here.")
+
+    return _common_make_response(crl)
 
 
 @router.get(

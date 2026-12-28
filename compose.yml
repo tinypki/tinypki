@@ -19,7 +19,8 @@ x-tinypki-env: &tinypki-env
   TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_PORTAL_PORT:-8443}"
   # the panel, which is apart from the extranet; see "Panel and extranet" in docs/setup-guide.md
   TINYPKI_ADMIN_URL: "https://${TINYPKI_ADMIN_HOSTNAME:-admin.tinypki.localhost}:${TINYPKI_ADMIN_PORT:-14443}"
-  # where certificates say that the CRL is: plain HTTP, which every program can use; see "CRL" in docs/setup-guide.md
+  # where certificates say that the CRL is, without /<the CA's key identifier>.crl, which is always added. Plain HTTP, which every
+  # program can use; see "CRL" in docs/setup-guide.md
   TINYPKI_CRL_URL: "${TINYPKI_CRL_URL:-http://${TINYPKI_HOSTNAME:-tinypki.localhost}/public/api/crl}"
   TINYPKI_DATABASE_URL: postgresql://tinypki@db:5432/tinypki
   TINYPKI_DATABASE_URL_PASSWORD_FILE: /run/secrets/webapp/db_password
@@ -180,7 +181,7 @@ services:
       STEPCA_HOSTNAME: "${STEPCA_HOSTNAME:-}"
       STEPCA_PASSWORD_FILE: /run/secrets/ca/password
       STEPCA_DB_PASSWORD_FILE: /run/secrets/ca/db_password
-      # must equal TINYPKI_CRL_URL: relying parties reject a CRL whose IDP doesn't match the certificate
+      # must equal TINYPKI_CRL_URL, and gets the same ending: relying parties reject a CRL whose IDP doesn't match the certificate
       STEPCA_CRL_IDP_URL: "${TINYPKI_CRL_URL:-http://${TINYPKI_HOSTNAME:-tinypki.localhost}/public/api/crl}"
     volumes:
       - step:/home/step

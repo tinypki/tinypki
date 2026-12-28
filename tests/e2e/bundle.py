@@ -22,8 +22,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from common import (ADMIN_HOST, ADMIN_PORT, BUNDLE_PROJECT, Certificate, FLOOD, HOST, HTTPS_PORT, HTTP_PORT, Http, ROOT,
-                    SERVICES_PORT, STEPCA_PORT, Scenario, TinyPKI, check, check_gateway, check_server_key, invitation_code,
-                    log, new_csr, no_answer, openssl, redeem_client_side, redirected, run, serial_of, server_serial,
+                    SERVICES_PORT, STEPCA_PORT, Scenario, TinyPKI, check, check_gateway, check_server_key, crl_path,
+                    invitation_code, log, new_csr, no_answer, openssl, redeem_client_side, redirected, run, serial_of, server_serial,
                     shows_certificate, step, wait_until)
 
 ISSUE_WITH_DEVICES = ("umask 077; printf %s \"$1\" > /tmp/e2e-pw; step ca certificate x.lan /tmp/x.crt /tmp/x.key --force "
@@ -40,6 +40,7 @@ PROXY_USERS = {"caddy-admin": "10003:10001", "caddy-portal": "10004:10001", "gat
 class Bundle(Scenario):
     # what steps leave for later ones
     root: str  # the file with Step CA's root certificate
+    crl_path: str  # where certificates say that the CRL is
     admin_code: str  # of the invitation that bootstrap prints
     adm: Certificate  # tinyadmin, the first administrator
     adm2: Certificate  # another certificate of tinyadmin, revoked
@@ -113,7 +114,8 @@ class Bundle(Scenario):
     def first_administrator(self) -> None:
         self.adm = redeem_client_side(self.https, self.workdir, self.admin_code, "adm", "/CN=tinyadmin", "DNS:tinyadmin")
         crl_dp = openssl("x509", "-in", self.adm[0], "-noout", "-ext", "crlDistributionPoints")
-        check(f"URI:http://{HOST}/public/api/crl" in crl_dp, f"unexpected CRL DP: {crl_dp}")
+        self.crl_path = crl_path(self.adm[0])
+        check(f"URI:http://{HOST}{self.crl_path}" in crl_dp, f"unexpected CRL DP: {crl_dp}")
         admins = self.https.json("GET", "/api/admins", cert=self.adm)["admins"]
         check([a["identity"] for a in admins] == ["tinyadmin"], f"admins: {admins}")
         check(no_answer(self.panel, "/api/admins"), "no certificate must be rejected")
@@ -174,9 +176,9 @@ class Bundle(Scenario):
     @step("unfinished requests don't hold the portal")
     def unfinished_requests(self) -> None:
         # more than portal-dmz has connections to the webapp; the announced content never comes
-        held = [self.ask(f"/public/api/{name}", "Content-Length: 10") for name in ("roots.pem", "intermediates.pem", "crl") for _ in range(20)]
+        held = [self.ask(path, "Content-Length: 10") for path in ("/public/api/roots.pem", "/public/api/intermediates.pem", self.crl_path) for _ in range(20)]
         time.sleep(1)
-        for path in ("/public/api/redeem/providers", "/public/api/roots.pem", "/public/api/crl"):
+        for path in ("/public/api/redeem/providers", "/public/api/roots.pem", self.crl_path):
             started_at = time.monotonic()
             check(self.portal.request("GET", path)[0] == 200, path)
             check(time.monotonic() - started_at < 5, f"{path} took {time.monotonic() - started_at:.1f} s")
@@ -327,14 +329,18 @@ for right, tables in (("SELECT", READS), ("INSERT", ADDS)):
         check_gateway(self.dc)
         # plain HTTP has the CRL, and otherwise answers the same for every hostname and path; nobody waits for a public CA here
         for headers in ({}, {"X-TinyPKI-Proxy": "from outside"}):
-            status, content, received = self.http.request("GET", "/public/api/crl", headers={"Host": HOST, **headers})
+            status, content, received = self.http.request("GET", self.crl_path, headers={"Host": HOST, **headers})
             check(status == 200 and received["Content-Type"] == "application/pkix-crl"
-                  and content == self.https.request("GET", "/public/api/crl")[1], f"the CRL over plain HTTP: {status} {content[:200]!r}")
+                  and content == self.https.request("GET", self.crl_path)[1], f"the CRL over plain HTTP: {status} {content[:200]!r}")
         for name in (HOST, ADMIN_HOST, "anything.test"):
-            for path in ("/", "/a%2F..//b?c=%20d", "/public/api/crl/", "/public/api/roots.pem", "/.well-known/acme-challenge/x"):
+            for path in ("/", "/a%2F..//b?c=%20d", "/public/api/crl", "/public/api/crl/", f"{self.crl_path}/", "/public/api/roots.pem", "/.well-known/acme-challenge/x"):
                 check(redirected(self.http, path, SERVICES_PORT, name), f"plain HTTP: {name}, {path}")
         for name in (ADMIN_HOST, "anything.test"):
-            check(redirected(self.http, "/public/api/crl", SERVICES_PORT, name), f"the CRL at {name}")
+            check(redirected(self.http, self.crl_path, SERVICES_PORT, name), f"the CRL at {name}")
+        # one of another CA, and no address without a CA
+        for path in (f"/public/api/crl/{'ab' * 20}.crl", "/public/api/crl", "/public/api/crl/x.crl"):
+            check(self.https.request("GET", path)[0] == 404, path)
+        check(self.http.request("GET", f"/public/api/crl/{'ab' * 20}.crl", headers={"Host": HOST})[0] == 404, "another CA's CRL over plain HTTP")
         for proxy in ("caddy-portal", "gateway"):
             check("acme" not in self.dc("exec", "-T", proxy, "cat", "/config/caddy/autosave.json").stdout, f"{proxy} knows a public CA")
 
@@ -636,7 +642,7 @@ for right, tables in (("SELECT", READS), ("INSERT", ADDS)):
 
     @step("simple certificate settings and templates written by hand")
     def certificate_templates(self) -> None:
-        crl_url = f"http://{HOST}/public/api/crl"
+        crl_url = f"http://{HOST}{self.crl_path}"
         crl = self.ca("GET", "/crl")
         check(crl == {"available": True, "url": crl_url, "idp_urls": [crl_url]}, f"CRL: {crl}")
         default = {"usages": ["server", "client"], "organization": None, "organizational_unit": None, "country": None,
@@ -1178,11 +1184,11 @@ print(json.dumps([token(age) for age in (0, 14 * 60, 17 * 60, -300)]))
     def crl(self) -> None:
         # by the webapp in one piece, which has a length, and not line by line
         sizes = self.dc("exec", "-T", "webapp", "python3", "-c", "import urllib.request\n"
-                        "for name in ('crl', 'roots.pem', 'intermediates.pem'):\n"
+                        f"for name in ('{self.crl_path.removeprefix('/public/api/')}', 'roots.pem', 'intermediates.pem'):\n"
                         "    r = urllib.request.urlopen(f'http://127.0.0.1:8080/public/api/{name}')\n"
                         "    print(r.headers['Content-Length'] == str(len(r.read())))").stdout.split()
         check(sizes == ["True"] * 3, f"answers of the webapp with a length: {sizes}")
-        status, crl_der, headers = self.https.request("GET", "/public/api/crl")
+        status, crl_der, headers = self.https.request("GET", self.crl_path)
         check(status == 200, f"CRL: HTTP {status}")
         crl = os.path.join(self.workdir, "crl.pem")
         der = os.path.join(self.workdir, "crl.der")
@@ -1204,7 +1210,7 @@ print(json.dumps([token(age) for age in (0, 14 * 60, 17 * 60, -300)]))
                         body={"serial_no": serial_of(self.alice[0]), "reason": "aACompromise"})
 
         def crl_text() -> str:
-            open(der, "wb").write(self.https.request("GET", "/public/api/crl")[1])
+            open(der, "wb").write(self.https.request("GET", self.crl_path)[1])
             openssl("crl", "-inform", "der", "-in", der, "-out", crl)
             return openssl("crl", "-in", crl, "-noout", "-text")
 

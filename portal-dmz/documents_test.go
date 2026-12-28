@@ -34,11 +34,11 @@ func TestDocuments(t *testing.T) {
 	if len(*got) != 3 {
 		t.Errorf("an old answer was used: %d requests", len(*got))
 	}
-	if w := send(h, "GET", "/public/api/crl", ""); w.Header().Get("Content-Type") != "application/pkix-crl" {
+	if w := send(h, "GET", crl, ""); w.Header().Get("Content-Type") != "application/pkix-crl" {
 		t.Errorf("CRL: %d %v", w.Code, w.Header())
 	}
 	h, _ = setUp(t, jsonReply(502, `{"error": {"code": "STEPCA_ERROR"}}`))
-	if w := send(h, "GET", "/public/api/crl", ""); w.Code != 502 || !strings.Contains(w.Body.String(), "STEPCA_ERROR") {
+	if w := send(h, "GET", crl, ""); w.Code != 502 || !strings.Contains(w.Body.String(), "STEPCA_ERROR") {
 		t.Errorf("an error of the webapp: %d %s", w.Code, w.Body)
 	}
 }
@@ -53,7 +53,7 @@ func TestInterruptedDocument(t *testing.T) {
 			w.(http.Flusher).Flush()
 			panic(http.ErrAbortHandler)
 		})
-		if w := send(h, "GET", "/public/api/crl", ""); w.Code != 502 || w.Header().Get("Content-Type") != "application/json" {
+		if w := send(h, "GET", crl, ""); w.Code != 502 || w.Header().Get("Content-Type") != "application/json" {
 			t.Errorf("%s: %d %v", name, w.Code, w.Header())
 		}
 	}
@@ -144,4 +144,53 @@ func TestCompressedFiles(t *testing.T) {
 	if w := send(h, "GET", "/assets/a.js.br", ""); w.Code != 404 {
 		t.Errorf("the compressed file itself: %d", w.Code)
 	}
+}
+
+// Requests for CRLs that don't exist wait for each other, but nobody else waits for them, and nobody gets the CRL of another CA.
+func TestOtherCRLs(t *testing.T) {
+	const other, slow = "/public/api/crl/00.crl", 300 * time.Millisecond
+	h, _ := setUp(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != crl {
+			time.Sleep(slow)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(404)
+			_, _ = io.WriteString(w, `{"error": {"code": "OBJECT_NOT_FOUND"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, "the CRL")
+	})
+	get := func(path string, status int) {
+		if w := send(h, "GET", path, "", proxyHeader, ""); w.Code != status || (w.Body.String() == "the CRL") != (status == 200) {
+			t.Errorf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	get(crl, 200)
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Go(func() { get(other, 404) })
+	}
+	time.Sleep(slow / 3)
+	asked := time.Now()
+	get(crl, 200)
+	if waited := time.Since(asked); waited > slow {
+		t.Errorf("waited %v for the others", waited)
+	}
+	wg.Wait()
+	get(other, 404)
+	get(crl, 200)
+
+	// at the same moment, before anything is known
+	h, _ = setUp(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(20 * time.Millisecond)
+		_, _ = io.WriteString(w, r.URL.Path)
+	})
+	for i := range 20 {
+		path := fmt.Sprintf("/public/api/crl/%02x.crl", i%4)
+		wg.Go(func() {
+			if w := send(h, "GET", path, ""); w.Body.String() != path {
+				t.Errorf("%s: %s", path, w.Body)
+			}
+		})
+	}
+	wg.Wait()
 }

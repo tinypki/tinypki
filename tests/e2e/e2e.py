@@ -15,6 +15,7 @@ The scenarios, each of which has a file of its own with what it tests:
     attach     compose.attach.yml, with a Step CA and a database that exist already
     access     compose.yml with identity providers, one-time codes, operators and services
     wildcard   compose.yml with wildcard certificates from a public CA (dns-01)
+    rotation   compose.yml, whose CA is replaced as in docs/setup-guide.md
 """
 import argparse
 import shutil
@@ -26,9 +27,11 @@ from access import Access
 from attach import Attach
 from bundle import Bundle
 from common import Scenario, log, run
+from rotation import Rotation
 from wildcard import Wildcard
 
-SCENARIOS: dict[str, type[Scenario]] = {"bundle": Bundle, "attach": Attach, "access": Access, "wildcard": Wildcard}
+SCENARIOS: dict[str, type[Scenario]] = {"bundle": Bundle, "attach": Attach, "access": Access, "wildcard": Wildcard,
+                                        "rotation": Rotation}
 
 
 def main() -> int:

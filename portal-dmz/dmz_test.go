@@ -128,25 +128,30 @@ func TestOnlyReverseProxies(t *testing.T) {
 	}
 }
 
+const crl = "/public/api/crl/73efb6c8f421536e3757ab56219a0c03fe0fe51c.crl"
+
 func TestCRLWithoutToken(t *testing.T) {
 	h, got := setUp(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/pkix-crl")
 		_, _ = w.Write([]byte("0"))
 	})
-	for _, request := range [][2]string{{"POST", crlPath}, {"HEAD", crlPath}, {"GET", crlPath + "/"}, {"GET", "/public/api/%63rl"},
+	for _, request := range [][2]string{{"POST", crl}, {"HEAD", crl}, {"GET", crl + "/"}, {"GET", strings.Replace(crl, "crl", "%63rl", 1)},
+		{"GET", "/public/api/crl"}, {"GET", "/public/api/crl/.crl"}, {"GET", "/public/api/crl/73EF.crl"}, {"GET", "/public/api/crl/73ef"},
+		{"GET", "/public/api/crl/../crl/73ef.crl"}, {"GET", "/public/api/crl/73ef.crl%0a"}, {"GET", "/public/api/crl/{issuer}.crl"},
+		{"GET", "/public/api/crl/" + strings.Repeat("a", 129) + ".crl"},
 		{"GET", "/public/api/roots.pem"}, {"GET", "/access"}} {
 		if w := send(h, request[0], request[1], "", proxyHeader, ""); w.Code != 401 {
 			t.Errorf("%v: %d", request, w.Code)
 		}
 	}
-	if w := send(h, "GET", crlPath, "", proxyHeader, "wrong"); w.Code != 401 {
+	if w := send(h, "GET", crl, "", proxyHeader, "wrong"); w.Code != 401 {
 		t.Errorf("wrong token: %d", w.Code)
 	}
 	if len(*got) != 0 {
 		t.Errorf("%d requests reached the webapp", len(*got))
 	}
-	send(h, "GET", crlPath, "", proxyHeader, "")
-	if len(*got) != 1 || (*got)[0].Header.Get(proxyHeader) != webappToken {
+	send(h, "GET", crl+"?x=1", "", proxyHeader, "")
+	if len(*got) != 1 || (*got)[0].URL.String() != crl || (*got)[0].Header.Get(proxyHeader) != webappToken {
 		t.Errorf("the webapp got %v", *got)
 	}
 }
@@ -154,14 +159,15 @@ func TestCRLWithoutToken(t *testing.T) {
 func TestNothingElseReachesTheWebapp(t *testing.T) {
 	h, got := setUp(t, jsonReply(200, "{}"))
 	for _, path := range []string{"/api/admins", "/api/me", "/api/me/", "/api/me/../admins", "/api%2Fme", "/api/m%65%2f", "//api/me", "/openapi.json",
-		"/public/docs", "/public/api/", "/public/api/../../api/admins", "/public/api/%2e%2e/admins", "/public/api/crl/", "/public/x",
+		"/public/docs", "/public/api/", "/public/api/../../api/admins", "/public/api/%2e%2e/admins", "/public/api/crl", "/public/api/crl/", "/public/api/crl/x.crl",
+		"/public/api/crl/{issuer}.crl", "/public/x",
 		"/internal/gateway/authorize", "/assets/missing.js", "/assets/../index.html", "/vendor/", "/..%2fetc/passwd"} {
 		if w := send(h, "GET", path, ""); w.Code != 404 {
 			t.Errorf("%s: %d", path, w.Code)
 		}
 	}
 	for _, c := range [][2]string{{"PUT", "/public/healthz"}, {"DELETE", "/public/api/redeem/init"},
-		{"GET", "/public/api/redeem/init"}, {"CONNECT", "/public/api/crl"}} {
+		{"GET", "/public/api/redeem/init"}, {"CONNECT", crl}} {
 		if w := send(h, c[0], c[1], ""); w.Code != 405 {
 			t.Errorf("%v: %d", c, w.Code)
 		}

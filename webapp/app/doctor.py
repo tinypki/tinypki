@@ -20,13 +20,14 @@ from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
 
 from .config import (REQUIRE_CODE, SMTP_HOST, SMTP_PORT, STEPCA_DATABASE_URL, STEPCA_FINGERPRINT, STEPCA_URL, TINYPKI_ADMIN_URL,
-                     TINYPKI_CRL_URL, TINYPKI_DATABASE_URL, TINYPKI_MANAGED_PROVISIONER, TINYPKI_PUBLIC_URL, TWILIO_FROM)
+                     TINYPKI_DATABASE_URL, TINYPKI_MANAGED_PROVISIONER, TINYPKI_PUBLIC_URL, TWILIO_FROM)
 from .dbmodels.index import Certificate, IndexErrorEntry, Revocation
 from .dbmodels.tinypki import (AdminRole, IdentityProvider, InvitationStatus, Service, TinyAdmin, TinyBlueprint, TinyInvitation,
                                TinyJWKProvisioner)
 from .dependencies import engine, stepca_engine
 from .indexer import CERTIFICATE_DATA, CERTIFICATES, REVOCATIONS, SOURCE_TABLES
 from .internal.admins import cert_identities, cert_names, certificates_by_identity, list_admins
+from .internal.crl import crl_idp_urls, crl_url
 from .internal.exc import TinyPKIError
 from .internal.expiry_webhooks import read_authorities, read_pending
 from .internal.features import DISABLED, Feature
@@ -40,7 +41,6 @@ from .internal.settings import SETTING_BOOTSTRAP, SETTING_STEPCA_ROOT, get_setti
 from .internal.step_admin import tinypki_admin_client
 from .internal.tls_trust import outbound_tls_context
 from .internal.util import utc_now
-from .internal.x509_template import crl_idp_urls
 from .stepapi.ca_fingerprint import get_step_ca_verify
 
 OK, WARN, FAIL, SKIP = "ok", "warn", "fail", "skip"
@@ -300,11 +300,11 @@ async def _crl(report: Report, _facts: Facts) -> None:
         report.add("CRL", WARN, f"Step CA doesn't serve a CRL (HTTP {res.status_code})", "Enable crl in ca.json.")
         return
 
-    idp_urls = crl_idp_urls(res.content)
+    url, idp_urls = crl_url(res.content), crl_idp_urls(res.content)
 
-    if TINYPKI_CRL_URL and idp_urls and TINYPKI_CRL_URL not in idp_urls:
-        report.add("CRL", WARN, f"IDP {', '.join(idp_urls)} differs from TINYPKI_CRL_URL {TINYPKI_CRL_URL}",
-                   f"Set crl.idpURL in ca.json to {TINYPKI_CRL_URL} and run bootstrap again.")
+    if url and idp_urls and url not in idp_urls:
+        report.add("CRL", WARN, f"IDP {', '.join(idp_urls)} differs from {url}, where TinyPKI publishes it",
+                   f"Set crl.idpURL in ca.json to {url}, restart Step CA and run bootstrap again.")
     else:
         report.add("CRL", OK, f"IDP {', '.join(idp_urls) or '(none)'}")
 

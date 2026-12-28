@@ -98,7 +98,7 @@ _SETTINGS = {
     "claims": {"x509": {"min": "5m", "default": "24h", "max": "90d"}, "disable_renewal": False,
                "allow_renewal_after_expiry": False, "disable_smallstep_extensions": False, "ssh_enabled": False},
     "x509_simple": {"usages": ["server", "client"], "organization": "Example Ltd", "organizational_unit": "IT", "country": "PL",
-                    "crl_url": "https://pki.example.com/public/api/crl"},
+                    "crl_url": "http://pki.example.com/public/api/crl/73efb6c8f421536e3757ab56219a0c03fe0fe51c.crl"},
 }
 _ACME_SETTINGS = {
     "name": "servers",

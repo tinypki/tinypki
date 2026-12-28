@@ -7,7 +7,7 @@ import re
 
 from common import (ATTACH_ADMIN_PORT, ATTACH_HOST, ATTACH_HTTPS_PORT, ATTACH_HTTP_PORT, ATTACH_NETWORK, ATTACH_PROJECT,
                     ATTACH_SERVICES_PORT, ATTACH_SERVICE_HOST, Certificate, EXT_CA, EXT_DB, Http, POSTGRES_IMAGE, ROOT,
-                    Scenario, TinyPKI, VERSION, check, check_server_key, invitation_code, log, no_answer, redeem_client_side,
+                    Scenario, TinyPKI, VERSION, check, check_server_key, crl_path, invitation_code, log, no_answer, redeem_client_side,
                     run, serial_of, step, wait_until)
 
 _OVERRIDE = f"""
@@ -117,6 +117,7 @@ class Attach(Scenario):
         check_server_key(ATTACH_HTTPS_PORT, ATTACH_HOST)
         self.adm = redeem_client_side(self.https, self.workdir, code, "attach-adm", "/CN=tinyadmin", "DNS:tinyadmin")
         check(self.https.request("GET", "/api/admins", cert=self.adm)[0] == 200, "attach: admin sign-in")
+        check(self.https.request("GET", crl_path(self.adm[0]))[0] == 200, "attach: the CRL")
         check(no_answer(self.https.panel, "/api/admins"), "attach: no certificate")
         certs = self.https.json("GET", "/api/x509/certs?search=existing", cert=self.adm)["result"]["data"]
         check([c["subject_name"] for c in certs] == ["CN=existing.example"], f"existing certs: {certs}")

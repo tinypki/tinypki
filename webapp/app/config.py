@@ -176,9 +176,10 @@ TINYPKI_PUBLIC_URL = get_env_url("TINYPKI_PUBLIC_URL")
 # The panel and the API, which only administrators and operators need to reach
 TINYPKI_ADMIN_URL = get_env_url("TINYPKI_ADMIN_URL") or TINYPKI_PUBLIC_URL
 
-# CRL distribution point for certificates issued through TinyPKI's managed provisioner; must equal the Issuing
-# Distribution Point in Step CA's CRL (crl.idpURL). Defaults to TINYPKI_PUBLIC_URL + /public/api/crl
-TINYPKI_CRL_URL = get_env_var("TINYPKI_CRL_URL") or (TINYPKI_PUBLIC_URL + "/public/api/crl" if TINYPKI_PUBLIC_URL else None)
+# Where CRLs are published. The address of one, which certificates contain, is this + /<its issuer's key identifier>.crl, see
+# internal/crl.py; it must equal the Issuing Distribution Point in Step CA's CRL (crl.idpURL)
+TINYPKI_CRL_URL = ((get_env_var("TINYPKI_CRL_URL") or "").rstrip("/")
+                   or (TINYPKI_PUBLIC_URL + "/public/api/crl" if TINYPKI_PUBLIC_URL else None))
 
 # Where ACME clients reach Step CA's provisioners (<this>/<name>/directory), if not at STEPCA_URL: in the bundle, that is a name
 # which only containers know

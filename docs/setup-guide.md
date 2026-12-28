@@ -23,7 +23,7 @@ from the hostname. The panel has [an address of its own](#panel-and-extranet). T
 | `TINYPKI_VERSION` | `5` | the version of the images, see [Updating](#updating) |
 | `TINYPKI_CA_NAME` | `TinyPKI` | see [Name of the CA](#name-of-the-ca) |
 | `TINYPKI_SERVICES_PORT`, `TINYPKI_PORTAL_PORT`, `TINYPKI_HTTP_PORT`, `TINYPKI_SERVICES_BIND`, `TINYPKI_PORTAL_BIND` | `443`, `8443`, `80` | see [Ports](#ports) |
-| `TINYPKI_CRL_URL` | `http://TINYPKI_HOSTNAME/public/api/crl` | see [CRL](#crl) |
+| `TINYPKI_CRL_URL` | `http://TINYPKI_HOSTNAME/public/api/crl` | where CRLs are published, without the name of a file: see [CRL](#crl) |
 | `TINYPKI_IPV6` | `false` | see [IPv6](#ipv6) |
 | `TINYPKI_PUBLIC_ACME...`, `TINYPKI_WILDCARD_DOMAIN`, `TINYPKI_DNS_...` | | see [Certificates of TinyPKI's addresses](#certificates-of-tinypkis-addresses) |
 | `STEPCA_BIND`, `STEPCA_PORT`, `STEPCA_HOSTNAME` | `127.0.0.1`, `9000`, `localhost` | the address of Step CA, for [Step CLI](#step-cli) and [ACME](#acme-for-servers) |
@@ -277,17 +277,26 @@ TinyPKI can also publish other internal websites, for collaborators whose certif
 
 ### CRL
 
-Certificates say that the CRL is at `http://TINYPKI_HOSTNAME/public/api/crl`. This is plain HTTP on purpose: Windows, among others,
+Certificates say where the CRL is, for example:
+```
+http://pki.example.com/public/api/crl/73efb6c8f421536e3757ab56219a0c03fe0fe51c.crl
+```
+The name of the file is the key identifier of the CA that signs the CRL. It's in every certificate too, as the Authority Key Identifier. A
+certificate contains the address for as long as it's valid, so a CA with another key, when [it takes over](#replacing-the-cas-certificates),
+has to have another address for its CRL. The page of a provisioner in the panel shows the complete address, and so does `doctor`. TinyPKI
+publishes the CRL of the CA that issues certificates now, and answers with 404 for any other.
+
+The address is plain HTTP on purpose: Windows, among others,
 doesn't download CRLs over HTTPS, and then refuses the certificate or counts it as not checked. Nobody on the way can change the
-CRL, because the CA signs it. `caddy-http` passes on only this one address, and only to [`portal-dmz`](#between-the-internet-and-tinypki). The same CRL is at
-`https://TINYPKI_HOSTNAME:TINYPKI_PORTAL_PORT/public/api/crl`.
+CRL, because the CA signs it. `caddy-http` passes on only addresses of CRLs, and only to [`portal-dmz`](#between-the-internet-and-tinypki).
+The same CRL is at `https://TINYPKI_HOSTNAME:TINYPKI_PORTAL_PORT/public/api/crl/` under the same name.
 
 Whoever checks certificates with the CRL has to be able to reach port 80. TinyPKI and its services don't need it: they ask TinyPKI
 about every request.
 
 > [!IMPORTANT]
 > Choose the address before issuing certificates, because it's a part of every one of them. If clients reach `caddy-http` on another
-> port than 80, or port 80 can't be open, set the complete address in `.env`, for example
+> port than 80, or port 80 can't be open, set the address in `.env`, without the name of the file, for example
 > `TINYPKI_CRL_URL=https://pki.example.com:8443/public/api/crl`. After changing it later, run `docker compose up -d` and then
 > [bootstrap by hand](#bootstrap), so that new certificates get it.
 
@@ -477,9 +486,9 @@ docker compose run --rm bootstrap python3 -m app.cli bootstrap
 Certificates issued through the provisioners `tinypki` and `collaborators` take their subject from the CSR (it may be empty, e.g. for
 invitations in "simple DNS" mode) and their SANs from the invitation. TinyPKI only accepts a CSR whose subject is
 exactly the invitation's Common Name, or empty if it has none: whoever redeems an invitation can't add an
-organization or anything else. They also carry `TINYPKI_CRL_URL` as the
+organization or anything else. They also carry [the CRL's address](#crl) as the
 CRL distribution point, but only if Step CA's CRL names the same URL as its Issuing Distribution Point
-(`STEPCA_CRL_IDP_URL`; the bundle sets both to the same address). Otherwise bootstrap prints a
+(in the bundle, `ca` sets it on every start). Otherwise bootstrap prints a
 warning and leaves the distribution point out, because relying parties reject a CRL whose distribution point
 doesn't match.
 
@@ -1075,7 +1084,15 @@ Once everybody has the new root:
        environment:
          STEPCA_FINGERPRINT: <fingerprint>
    ```
-4. Restart everything, as in stage 1.
+4. Restart everything, but put the address of the new CA's [CRL](#crl) into the certificate templates before anything is issued:
+   ```
+   docker compose down
+   docker compose up -d --wait ca
+   docker compose run --rm bootstrap python3 -m app.cli bootstrap
+   docker compose up -d --wait
+   ```
+   This changes the provisioners `tinypki` and `collaborators`, except for a template of `collaborators` that you wrote by hand. In the
+   [certificate templates](#certificate-templates) of others, change the address in the panel.
 5. Make a new invitation for yourself and every other administrator, and redeem it. **In stage 3 the old certificates stop working**, also in the
    panel.
 
@@ -1086,8 +1103,8 @@ From now on until stage 3:
 
 * The panel, the portal and services may go on using certificates of the old CA. New people therefore need both roots, and nobody may
   remove the old one yet.
-* Step CA has only one CRL, and signs it with the new key. Programs that check the CRL themselves and insist on it, such as
-  `openssl verify -crl_check`, refuse certificates of the old CA. Invite the people who use such programs again right away. The panel and
+* Step CA has only one CRL, and signs it with the new key. There is nothing at the address of the old one any more. Programs that check
+  the CRL themselves and insist on it, such as `openssl verify -crl_check`, refuse certificates of the old CA. Invite the people who use such programs again right away. The panel and
   [services](services.md) behind TinyPKI aren't affected: they don't use the CRL, and revoking an old certificate works there as before.
 
 #### Stage 3: remove the old CA

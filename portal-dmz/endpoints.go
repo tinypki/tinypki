@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"regexp"
 	"sort"
 )
 
@@ -43,9 +44,12 @@ type refusal struct {
 var invalidToken = &refusal{status: http.StatusUnauthorized, code: "INVALID_TOKEN", message: "Invalid token."}
 
 const (
-	redeem  = "/public/api/redeem/"
-	crlPath = "/public/api/crl"
+	redeem = "/public/api/redeem/"
+	// with the key identifier of the CA that signed it, see crlPattern
+	crlPath = "/public/api/crl/{issuer}.crl"
 )
+
+var crlPattern = regexp.MustCompile(`\A/public/api/crl/[0-9a-f]{2,128}\.crl\z`)
 
 // All that the portal can use of the webapp's API.
 var portalEndpoints = []endpoint{

@@ -37,6 +37,7 @@ from .config import (REQUIRE_CODE, STEPCA_URL, TINYPKI_STEP_ADMIN_SUBJECT, TINYP
 from .dbmodels.tinypki import AdminRole, TinyBlueprint, TinyJWKProvisioner, KeygenFlow, SubjectMode
 from .dependencies import engine
 from .internal.admins import sign_in_provisioners
+from .internal.crl import crl_idp_urls, crl_url as url_of_crl
 from .internal.duration import shorter_duration, to_go_duration
 from .internal.exc import TinyPKIError, TinyPKIErrorReason
 from .internal.features import DISABLED, Feature, check_any_enabled, check_code_required
@@ -46,7 +47,7 @@ from .internal.messages import email_configured, sms_configured
 from .internal.provisioner_store import save_provisioner, load_provisioner
 from .internal.settings import get_setting, set_setting, SETTING_BOOTSTRAP
 from .internal.step_ca_config import generate_key
-from .internal.x509_template import CSR_SUBJECT, crl_idp_urls, recognize, render
+from .internal.x509_template import CSR_SUBJECT, recognize, render
 from .stepapi.admin import StepAdminClient, issue_admin_identity, ADMIN_TYPE_ADMIN
 from .stepapi.ca_fingerprint import get_step_ca_root_pem, get_step_ca_verify
 from .stepapi.provisioner import encrypt_jwk, get_provisioner_jwk
@@ -108,14 +109,12 @@ def _claims(max_duration: str) -> dict:
 
 async def crl_distribution_point(result: BootstrapResult) -> Optional[str]:
     """
-    URL to put into certificates as the CRL distribution point: TINYPKI_CRL_URL, but only if Step CA's CRL names
+    URL to put into certificates as the CRL distribution point: see internal/crl.py. But only if Step CA's CRL names
     the same URL as its Issuing Distribution Point. Relying parties (TinyPKI included)
     reject a CRL whose IDP doesn't match the certificate's distribution point.
     """
     if not TINYPKI_CRL_URL:
         return None
-
-    url = TINYPKI_CRL_URL
 
     async with httpx.AsyncClient(verify=await get_step_ca_verify(), timeout=10) as client:
         res = await client.get(STEPCA_URL + "/1.0/crl")
@@ -124,13 +123,13 @@ async def crl_distribution_point(result: BootstrapResult) -> Optional[str]:
         result.warnings.append("Step CA doesn't serve a CRL; certificates won't include a CRL distribution point.")
         return None
 
-    idp_urls = crl_idp_urls(res.content)
+    url, idp_urls = url_of_crl(res.content), crl_idp_urls(res.content)
 
     if idp_urls and url not in idp_urls:
         result.warnings.append(
             f"Certificates won't include a CRL distribution point: Step CA's CRL names {', '.join(idp_urls)} as its "
             f"Issuing Distribution Point, expected {url}. Set crl.idpURL in Step CA's ca.json "
-            f"(STEPCA_CRL_IDP_URL in the bundle) to {url} and run bootstrap again.")
+            "to it, restart Step CA and run bootstrap again.")
         return None
 
     return url

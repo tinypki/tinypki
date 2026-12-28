@@ -240,7 +240,7 @@ class SimpleX509Template(BaseModel):
     country: Optional[Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True,
                                                        pattern=r"^([A-Za-z]{2})?$")]] = Field(default=None, examples=["PL"])
     crl_url: Optional[Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(_crl_url)]] = Field(
-        default=None, examples=["https://pki.example.com/public/api/crl"],
+        default=None, examples=["http://pki.example.com/public/api/crl/73efb6c8f421536e3757ab56219a0c03fe0fe51c.crl"],
         description="CRL distribution point put into certificates")
 
 

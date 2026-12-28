@@ -16,6 +16,7 @@ import (
 type document struct {
 	turn chan struct{} // whoever has put something in may use the rest
 
+	path    string
 	asked   time.Time
 	header  http.Header
 	content []byte
@@ -31,8 +32,8 @@ func (d *document) get(client *http.Client, out *http.Request) (*http.Response, 
 		return nil, fmt.Errorf("waiting for another request's answer: %w", out.Context().Err())
 	}
 
-	// never one that is older than the request
-	if !d.asked.After(arrived) {
+	// never one that is older than the request, or that is something else: there is more than one address for a CRL
+	if d.path != out.URL.Path || !d.asked.After(arrived) {
 		asked := time.Now()
 		res, err := client.Do(out)
 		if err != nil {
@@ -53,7 +54,7 @@ func (d *document) get(client *http.Client, out *http.Request) (*http.Response, 
 			// slow clients may still be reading this one
 			content = d.content
 		}
-		d.asked, d.header, d.content = asked, res.Header, content
+		d.path, d.asked, d.header, d.content = out.URL.Path, asked, res.Header, content
 	}
 	return complete(http.StatusOK, d.header, d.content), nil
 }

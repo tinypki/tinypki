@@ -28,7 +28,7 @@ http:// {
 	@crl {
 		method GET
 		host {$TINYPKI_HOSTNAME}
-		path /public/api/crl
+		path_regexp ^/public/api/crl/[0-9a-f]{2,128}\.crl$
 	}
 	handle @crl {
 		reverse_proxy portal-dmz:8080 {

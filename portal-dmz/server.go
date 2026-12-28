@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -44,6 +45,11 @@ type server struct {
 	log       *requestLog
 	files     *files
 	documents map[string]*document // by path
+
+	// The address of the CRL that there is. Others wait for each other somewhere else, so that requests for CRLs that don't exist, of
+	// which anybody can send many, don't hold up the ones for this one
+	knownCRL atomic.Value
+	otherCRL *document
 }
 
 func newClient(connections int) *http.Client {
@@ -79,7 +85,8 @@ func newServer(c config) (*server, error) {
 			documents[e.path] = &document{turn: make(chan struct{}, 1)}
 		}
 	}
-	return &server{config: c, endpoints: index, client: newClient(32), log: newRequestLog(), files: files, documents: documents}, nil
+	return &server{config: c, endpoints: index, client: newClient(32), log: newRequestLog(), files: files, documents: documents,
+		otherCRL: &document{turn: make(chan struct{}, 1)}}, nil
 }
 
 func sameToken(a, b string) bool {
@@ -103,7 +110,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	headers := r.Header.Values(proxyHeader)
-	if len(headers) == 0 && r.Method == http.MethodGet && r.URL.Path == crlPath && r.URL.RawPath == "" {
+	if len(headers) == 0 && r.Method == http.MethodGet && crlPattern.MatchString(r.URL.Path) && r.URL.RawPath == "" {
 		// the CRL is public and signed, so caddy-http, which passes it on over plain HTTP, needs no token
 		s.pass(w, r, s.endpoints[crlPath][http.MethodGet])
 		return
@@ -121,7 +128,11 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawPath != "" {
 		path = ""
 	}
-	methods, found := s.endpoints[path]
+	name := path
+	if crlPattern.MatchString(path) {
+		name = crlPath
+	}
+	methods, found := s.endpoints[name]
 	if !found {
 		if s.files.serve(w, r, path) {
 			return
@@ -179,7 +190,12 @@ func (s *server) pass(w http.ResponseWriter, r *http.Request, e endpoint) {
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
-	target := s.webappURL + e.path
+	path := e.path
+	if path == crlPath {
+		// checked with crlPattern
+		path = r.URL.Path
+	}
+	target := s.webappURL + path
 	if query != "" {
 		target += "?" + query
 	}
@@ -215,7 +231,13 @@ func (s *server) pass(w http.ResponseWriter, r *http.Request, e endpoint) {
 
 	var res *http.Response
 	if d := s.documents[e.path]; d != nil {
-		res, err = d.get(s.client, out)
+		isOther := e.path == crlPath && s.knownCRL.Load() != path
+		if isOther {
+			d = s.otherCRL
+		}
+		if res, err = d.get(s.client, out); err == nil && isOther && res.StatusCode == http.StatusOK {
+			s.knownCRL.Store(path)
+		}
 	} else {
 		res, err = s.client.Do(out)
 	}

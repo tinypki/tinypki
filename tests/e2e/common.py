@@ -47,6 +47,11 @@ WILDCARD_HTTPS_PORT = 19455
 WILDCARD_ADMIN_PORT = 19456
 WILDCARD_HTTP_PORT = 19086
 WILDCARD_SERVICES_PORT = 19457
+ROTATION_PROJECT = "tinypki-e2e-rotation"
+ROTATION_HTTPS_PORT = 19458
+ROTATION_ADMIN_PORT = 19459
+ROTATION_HTTP_PORT = 19087
+ROTATION_SERVICES_PORT = 19460
 ACME_CLIENT = "tinypki-e2e-acme-client"
 ACME_CLIENT_HOST = "server.e2e.test"
 ACME_CLIENT_PORT = 19448
@@ -270,6 +275,15 @@ def redeem_client_side(http: Http, workdir: str, code: str, name: str, subject: 
     cert = os.path.join(workdir, f"{name}.pem")
     open(cert, "w").write(res["certChain"])
     return cert, key
+
+
+def crl_path(cert: str) -> str:
+    """Where a certificate says that the CRL is, without the host. The name of the file is the issuer's key identifier."""
+    issuer = openssl("x509", "-in", cert, "-noout", "-ext", "authorityKeyIdentifier").splitlines()[1].strip().removeprefix("keyid:")
+    path = f"/public/api/crl/{issuer.replace(':', '').lower()}.crl"
+    where = openssl("x509", "-in", cert, "-noout", "-ext", "crlDistributionPoints")
+    check(re.search(r"URI:http://[^/\s]+(\S+)", where).group(1) == path, f"the CRL's address: {where}")
+    return path
 
 
 def serial_of(cert: str) -> str:

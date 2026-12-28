@@ -23,7 +23,8 @@ x-tinypki-env: &tinypki-env
   # the panel, which is apart from the extranet; see "Panel and extranet" in docs/setup-guide.md
   TINYPKI_ADMIN_URL: "https://${TINYPKI_ADMIN_HOSTNAME:-admin.tinypki.localhost}:${TINYPKI_ADMIN_PORT:-14443}"
   # must equal crl.idpURL in Step CA's ca.json
-  # where certificates say that the CRL is: plain HTTP, which every program can use; see "CRL" in docs/setup-guide.md
+  # where certificates say that the CRL is, without /<the CA's key identifier>.crl, which is always added. Plain HTTP, which every
+  # program can use; see "CRL" in docs/setup-guide.md
   TINYPKI_CRL_URL: "${TINYPKI_CRL_URL:-http://${TINYPKI_HOSTNAME}/public/api/crl}"
   TINYPKI_DATABASE_URL: "${TINYPKI_DATABASE_URL:?set TINYPKI_DATABASE_URL in .env}"
   STEPCA_URL: "${STEPCA_URL:?set STEPCA_URL in .env}"

@@ -5,8 +5,8 @@
 # provisioner management, CRL. On its first start Step CA itself moves the provisioners from ca.json into the
 # database and creates the super admin "step" for the first JWK provisioner.
 #
-# Every start: validate ca.json, keep crl.idpURL equal to STEPCA_CRL_IDP_URL and STEPCA_HOSTNAME in dnsNames (the only
-# settings managed after init), then run step-ca.
+# Every start: validate ca.json, keep crl.idpURL equal to STEPCA_CRL_IDP_URL/<key identifier of the CA>.crl
+# and STEPCA_HOSTNAME in dnsNames (the only settings managed after init), then run step-ca.
 set -euo pipefail
 . /usr/local/lib/tinypki-ca/common.sh
 
@@ -54,9 +54,17 @@ fi
 [ "$(jq -r '.authority.enableAdmin // false' "$CONFIG")" = "true" ] \
   || log "WARNING: remote provisioner management (authority.enableAdmin) is disabled; TinyPKI's bootstrap needs it"
 
-if [ -n "${STEPCA_CRL_IDP_URL:-}" ] && [ "$(jq -r '.crl.idpURL // empty' "$CONFIG")" != "$STEPCA_CRL_IDP_URL" ]; then
-  log "Setting crl.idpURL to $STEPCA_CRL_IDP_URL"
-  edit_config --arg idp "$STEPCA_CRL_IDP_URL" '.crl.enabled = true | .crl.idpURL = $idp'
+# Certificates contain this address for ever. With the key that signs the CRL in it, a CA that takes over later has another one. As in
+# webapp/app/internal/crl.py. The file may have more certificates, after the one that Step CA signs with
+if [ -n "${STEPCA_CRL_IDP_URL:-}" ]; then
+  issuer="$(step certificate inspect --format json "$(jq -r '.crt' "$CONFIG")" | jq -r '.extensions.subject_key_id // empty')" || issuer=""
+  [ -n "$issuer" ] || die "Unable to read the key identifier of the CA's intermediate certificate, which is a part of the CRL's address"
+  crl_url="${STEPCA_CRL_IDP_URL%/}/$issuer.crl"
+
+  if [ "$(jq -r '.crl.idpURL // empty' "$CONFIG")" != "$crl_url" ]; then
+    log "Setting crl.idpURL to $crl_url"
+    edit_config --arg idp "$crl_url" '.crl.enabled = true | .crl.idpURL = $idp'
+  fi
 fi
 
 # Step CA issues its own certificate for these names on every start

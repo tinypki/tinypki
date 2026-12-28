@@ -8,8 +8,6 @@ import json
 import re
 from typing import Any, Optional, Sequence
 
-from cryptography import x509
-
 # where the subject comes from
 STEP_SUBJECT = ".Subject"  # Step CA's default: a Common Name verified by the provisioner
 CSR_SUBJECT = ".Insecure.CR.Subject"  # TinyPKI's own provisioner: as in the CSR, may be empty
@@ -71,13 +69,3 @@ def recognize(template: str) -> Optional[tuple[str, dict]]:
     # whatever was misread above, or isn't covered by the settings, makes a difference here
     return next(((source, settings) for source in (STEP_SUBJECT, CSR_SUBJECT)
                  if render(source, **settings) == template), None)
-
-
-def crl_idp_urls(crl_der: bytes) -> list[str]:
-    """URLs a CRL names as its Issuing Distribution Point. Certificates have to use one of them, if there are any."""
-    try:
-        idp = x509.load_der_x509_crl(crl_der).extensions.get_extension_for_class(x509.IssuingDistributionPoint).value
-    except x509.ExtensionNotFound:
-        return []
-
-    return [n.value for n in (idp.full_name or []) if isinstance(n, x509.UniformResourceIdentifier)]

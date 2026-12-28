@@ -101,15 +101,21 @@ docker compose -f compose.attach.yml run --rm bootstrap \
 
 ## CRL distribution point
 
-Certificates issued through TinyPKI carry `http://TINYPKI_HOSTNAME/public/api/crl` (or `TINYPKI_CRL_URL`, see
-[CRL](setup-guide.md#crl)) as the CRL distribution point only if Step CA's CRL names exactly the same URL as its Issuing
-Distribution Point. Set it in `ca.json`, restart Step CA, and run the bootstrap again:
+Certificates issued through TinyPKI carry [the CRL's address](setup-guide.md#crl), `http://TINYPKI_HOSTNAME/public/api/crl/<key identifier>.crl`,
+as the CRL distribution point only if Step CA's CRL names exactly the same URL as its Issuing
+Distribution Point. The key identifier is the one of the certificate that Step CA signs with, in lower case:
 
-```json
-"crl": {"enabled": true, "generateOnRevoke": true, "idpURL": "http://pki.example.lan/public/api/crl"}
+```
+step certificate inspect --format json intermediate_ca.crt | jq -r .extensions.subject_key_id
 ```
 
-`doctor` (below) shows both URLs when they differ.
+Set the address in `ca.json`, restart Step CA, and run the bootstrap again:
+
+```json
+"crl": {"enabled": true, "generateOnRevoke": true, "idpURL": "http://pki.example.lan/public/api/crl/73efb6c8f421536e3757ab56219a0c03fe0fe51c.crl"}
+```
+
+`doctor` (below) shows both URLs when they differ. After Step CA gets another key, the address has to be changed too.
 
 ## Reverse proxies
 
