@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"math/big"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -69,7 +70,7 @@ func TestEveryCondition(t *testing.T) {
 	}{
 		"index":               {known: func(r *record) { r.indexIsFresh = false }, want: indexStale},
 		"not in the index":    {known: func(r *record) { r.certificate = nil }, want: certificateUnknown},
-		"another fingerprint": {known: func(r *record) { r.certificate.fingerprint = "00" + r.certificate.fingerprint[2:] }, want: certificateUnknown},
+		"another fingerprint": {known: func(r *record) { r.certificate.fingerprint = strings.Repeat("0", 64) }, want: certificateUnknown},
 		"revoked":             {known: func(r *record) { r.certificate.revoked = true }, want: certificateRevoked},
 		"expired":             {later: 2 * time.Hour, want: certificateExpired},
 		"not yet valid":       {later: -2 * time.Hour, want: certificateExpired},
