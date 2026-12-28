@@ -16,6 +16,8 @@ services:
     networks: [default, ext]
   webapp:
     networks: [default, ext]
+  gateway-dmz:
+    networks: [gateway-dmz, ext]
 networks:
   ext:
     name: {ATTACH_NETWORK}
@@ -41,6 +43,7 @@ class Attach(Scenario):
             "STEPCA_URL": "https://ca.ext:9000",
             "STEPCA_DATABASE_URL": f"postgresql://tinypki:tinypki-db-e2e@{EXT_DB}:5432/stepca",
             "TINYPKI_DATABASE_URL": f"postgresql://tinypki:tinypki-db-e2e@{EXT_DB}:5432/tinypki",
+            "TINYPKI_GATEWAY_DATABASE_URL": f"postgresql://tinypki_gateway:gateway-db-e2e@{EXT_DB}:5432/tinypki?sslmode=disable",
             "TINYPKI_BOOTSTRAP_PASSWORD_PATH": self.ca_password_file}, override=_OVERRIDE, attach=True)
         self.https = TinyPKI(f"https://{ATTACH_HOST}:{ATTACH_HTTPS_PORT}", f"https://{ATTACH_HOST}:{ATTACH_ADMIN_PORT}")
 
@@ -86,8 +89,8 @@ class Attach(Scenario):
     @step("database grants from docs/attach.md")
     def database_grants(self) -> None:
         sql = open(os.path.join(ROOT, "docs", "attach.md")).read()
-        block = re.search(r"```sql\n(.*?)```", sql, re.S).group(1).replace("<long random password>",
-                                                                         "tinypki-db-e2e")
+        block = re.search(r"```sql\n(.*?)```", sql, re.S).group(1).replace("<long random password>", "tinypki-db-e2e")
+        block = block.replace("<another long random password>", "gateway-db-e2e")
         run(["docker", "exec", "-i", EXT_DB, "psql", "-v", "ON_ERROR_STOP=1", "-q", "-U", "postgres"], input=block)
 
     @step("start TinyPKI, existing certificates are indexed")

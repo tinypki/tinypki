@@ -28,7 +28,6 @@ from the hostname. The panel has [an address of its own](#panel-and-extranet). T
 | `TINYPKI_PUBLIC_ACME...`, `TINYPKI_WILDCARD_DOMAIN`, `TINYPKI_DNS_...` | | see [Certificates of TinyPKI's addresses](#certificates-of-tinypkis-addresses) |
 | `STEPCA_BIND`, `STEPCA_PORT`, `STEPCA_HOSTNAME` | `127.0.0.1`, `9000`, `localhost` | the address of Step CA, for [Step CLI](#step-cli) and [ACME](#acme-for-servers) |
 | `TINYPKI_BACKUP_DIR` | `./backups` | see [Backup and restore](#backup-and-restore) |
-| `TINYPKI_LANDING_URL` | | see [Certificates without access to the panel](#certificates-without-access-to-the-panel) |
 | `TINYPKI_SMTP_...`, `TINYPKI_TWILIO_...` | | see [Verifying invited collaborators](#verifying-invited-collaborators) |
 | `TINYPKI_ENABLE_OIDC`, `TINYPKI_ENABLE_OAUTH` | `false` | allow signing in with [identity providers](#identity-providers) |
 | `TINYPKI_DISABLE_...`, `TINYPKI_REQUIRE_CODE` | | turn off features you don't use, or always require a one-time code: see [Feature switches](feature-switches.md) |
@@ -46,11 +45,11 @@ TinyPKI has three addresses, each with a reverse proxy of its own (all are Caddy
 |---|---|---|---|
 | Address | `https://TINYPKI_HOSTNAME:TINYPKI_PORTAL_PORT` | hostnames of [published services](services.md), port `TINYPKI_SERVICES_PORT` | `https://TINYPKI_ADMIN_HOSTNAME:TINYPKI_ADMIN_PORT` |
 | For | everybody who gets a certificate; it can face the Internet | collaborators who use a service; it can face the Internet | administrators and operators |
-| Offers | the page `/access`, where invitations are redeemed, the list of a person's services, the CRL and the root certificates | the services | the panel, the API and its documentation |
-| Without a client certificate | everything except the list of services | nothing: the TLS handshake fails, whatever hostname is asked for | nothing: the TLS handshake fails |
+| Offers | the page `/access`, where invitations are redeemed, the CRL and the root certificates | the services | the panel, the API and its documentation |
+| Without a client certificate | everything: it never asks for one | nothing: the TLS handshake fails, whatever hostname is asked for | nothing: the TLS handshake fails |
 | Service in `compose.yml` | `caddy-portal` | `gateway` | `caddy-admin` |
 
-The first two are the *extranet*. Neither can connect to TinyPKI itself, only to `dmz`, see [below](#the-dmz).
+The first two are the *extranet*. Neither can connect to TinyPKI itself, only to a small program in front of it, see [below](#between-the-internet-and-tinypki).
 
 Without a valid certificate, the browser shows an error of its own instead of the panel, such as `ERR_BAD_SSL_CLIENT_AUTH_CERT`. If you
 have just imported your certificate, or once chose "Cancel" when asked for it, restart the browser.
@@ -75,27 +74,38 @@ a certificate of your CA.
 > Docker publishes ports past the firewall rules of `ufw` and `firewalld`. `TINYPKI_ADMIN_BIND` decides who can reach the
 > panel, not these rules.
 
-### The DMZ
+### Between the Internet and TinyPKI
 
-`dmz` is a small program between the Internet-facing reverse proxies and `webapp`:
+The reverse proxies that face the Internet can't connect to `webapp`. Behind them are two small programs, each for one purpose:
 ```
-Internet ─┬─ caddy-portal ─┐
-          ├─ gateway ──────┤
-          └─ caddy-http ───┴─ dmz ─ webapp ─ Step CA, database
+Internet ─┬─ caddy-portal ─┬─ portal-dmz ─ webapp ─ Step CA, database
+          ├─ caddy-http ───┘
+          └─ gateway ─────── gateway-dmz ─ database
+                └─ published services
 ```
-* It serves the portal's pages, and knows the few endpoints of the API that the extranet needs. Everything else is refused
-  there.
+
+**`portal-dmz`** is the only way to `webapp`:
+
+* It serves the portal's pages, and knows the few endpoints of the API that the portal needs. Everything else is refused there.
 * It doesn't forward requests. It checks every parameter, including the certificate signing request and its signature, and
   makes a new request of them. Other headers, cookies and fields are left out. Answers of `webapp` are checked too, for
   example where they send the browser.
-* It is a second lock for the services. `gateway` removes headers that only it may set and picks the service by the hostname; `dmz`
-  checks both again, and refuses the request if anything slipped through, however the header's name is written.
-* It has no connection to Step CA and the database, and in the bundle no way out to the Internet. It keeps nothing, and runs
-  without root privileges and with a read-only file system.
+* It has no connection to Step CA and the database, and never gets anybody's client certificate.
 
-Each reverse proxy has its own token for `dmz` (`caddy-http` has none, and gets nothing but the [CRL](#crl)), and `dmz` has one for
-`webapp`, with which `webapp` refuses everything that isn't a part of the extranet, even with an administrator's certificate. The
-portal's reverse proxy can't read the keys of the services, and the other way around.
+**`gateway-dmz`** decides about every request to a [published service](services.md):
+
+* `gateway` asks it whether the certificate is valid and gives access to the service, before the service gets the request.
+* It reads what it needs from the database, with a role that can read only the columns that it needs, no secrets among them, and can add
+  [audit events](#logs-and-audit-events). It can't change anything, and has no connection to `webapp` and Step CA.
+* It remembers each answer for 5 seconds, so that a page with a hundred pictures is decided about once.
+* It is a second lock: `gateway` removes headers that only it may set and picks the service by the hostname; `gateway-dmz`
+  checks both again, and refuses the request if anything slipped through, however the header's name is written.
+
+In the bundle, neither has a way out to the Internet. Both run without root privileges and with a read-only file system.
+
+`caddy-portal` and `gateway` each have a token of their own, which only the program behind them accepts (`caddy-http` has none, and gets
+nothing but the [CRL](#crl)). `portal-dmz` has one for `webapp`, with which `webapp` refuses everything that isn't a part of the portal,
+even with an administrator's certificate. The portal's reverse proxy can't read the keys of the services, and the other way around.
 
 What this doesn't protect from: correct requests still reach the `webapp` that holds the key of TinyPKI's provisioner. An
 error in how it handles them would still be serious, so keep TinyPKI up to date.
@@ -109,14 +119,16 @@ Each service of the bundle is only in the Docker networks that it needs:
 | `database` | `db`, and what uses it: `ca`, `webapp`, `bootstrap`, `backup` | no |
 | `panel` | `caddy-admin`, and what it publishes: `frontend`, `webapp` | no |
 | `intranet` | `caddy-admin` with its published port | yes |
-| `dmz` | `dmz`, `webapp` | no |
-| `extranet` | `caddy-portal`, `gateway`, `caddy-http`, `dmz` | no |
+| `gateway-database` | `gateway-dmz`, `db` | no |
+| `gateway-dmz` | `gateway`, `gateway-dmz` | no |
+| `portal-dmz` | `portal-dmz`, `webapp` | no |
+| `extranet` | `caddy-portal`, `caddy-http`, `portal-dmz` | no |
 | `edge` | `caddy-portal`, `gateway`, `caddy-http` with their published ports | yes |
 | `wildcard` | `wildcard`, which obtains [wildcard certificates](#public-ca-with-dns-01) | yes |
 | `default` | `webapp`, `ca` with its published port; for identity providers, SMTP and Twilio, and for checks of ACME and webhooks | yes |
 
-So `caddy-admin` can't connect to the database or to Step CA. The attach mode has no `database` network, and `webapp` connects to
-your Step CA and database through `default`.
+So `caddy-admin` can't connect to the database or to Step CA. The attach mode has no `database` and
+`gateway-database` networks: `webapp` and `gateway-dmz` connect to your Step CA and database through `default`.
 
 All of them run without Linux capabilities, except for the few that the compose file names for a service, and can't gain any.
 The reverse proxies have none at all, and don't run as root: the setting `net.ipv4.ip_unprivileged_port_start` of their containers lets
@@ -124,7 +136,7 @@ them use the ports 80 and 443. Docker refuses it together with `network_mode: ho
 All but PostgreSQL's (`db`, `backup` and `restore`) also have a read-only file system, apart from their volumes and what they keep in
 memory. If you add a service or a `compose.override.yml`, connect it to the networks it needs: the database isn't in `default`.
 
-These are up to eight networks, and Docker has room for about 30 on a machine by default. If it says `all predefined address pools have
+These are up to ten networks, and Docker has room for about 30 on a machine by default. If it says `all predefined address pools have
 been fully subnetted`, remove networks that nothing uses (`docker network prune`), or give Docker more addresses with
 [`default-address-pools`](https://docs.docker.com/engine/network/#subnet-allocation).
 
@@ -148,9 +160,9 @@ It's for the extranet. The panel's `caddy-admin` still sees IPv6 addresses this 
 
 A flood of requests from the Internet shouldn't take the whole machine. The compose files limit:
 
-* **memory**: 512 MB each for `caddy-portal`, `gateway`, `caddy-http` and `dmz`, and 1 GB for `webapp`. What needs more is
+* **memory**: 512 MB each for `caddy-portal`, `gateway`, `caddy-http`, `portal-dmz` and `gateway-dmz`, and 1 GB for `webapp`. What needs more is
   restarted;
-* **processor time**: `caddy-portal`, `gateway`, `caddy-http` and `dmz` get a quarter of the usual share when there isn't enough for
+* **processor time**: `caddy-portal`, `gateway`, `caddy-http`, `portal-dmz` and `gateway-dmz` get a quarter of the usual share when there isn't enough for
   all, and as much as they like otherwise;
 * **logs**: 100 MB per service, in Docker's `json-file` format.
 
@@ -267,7 +279,7 @@ TinyPKI can also publish other internal websites, for collaborators whose certif
 
 Certificates say that the CRL is at `http://TINYPKI_HOSTNAME/public/api/crl`. This is plain HTTP on purpose: Windows, among others,
 doesn't download CRLs over HTTPS, and then refuses the certificate or counts it as not checked. Nobody on the way can change the
-CRL, because the CA signs it. `caddy-http` passes on only this one address, and only to [the DMZ](#the-dmz). The same CRL is at
+CRL, because the CA signs it. `caddy-http` passes on only this one address, and only to [`portal-dmz`](#between-the-internet-and-tinypki). The same CRL is at
 `https://TINYPKI_HOSTNAME:TINYPKI_PORTAL_PORT/public/api/crl`.
 
 Whoever checks certificates with the CRL has to be able to reach port 80. TinyPKI and its services don't need it: they ask TinyPKI
@@ -306,21 +318,21 @@ Redeeming invitations (`/public/api/redeem/*`) is limited to 30 requests per min
 with `TINYPKI_REDEEM_RATE_LIMIT` in the environment of `webapp`, in a `compose.override.yml` (`0` turns it off). For what the page only reads to show
 the progress (`/session` and `/providers`) it's four times as many.
 
-Whoever sends more than six times as many altogether, including requests for the services that a certificate gives access to
-(`/api/me` in the portal), is refused before anything else is done, so a flood from one address doesn't keep others from the portal.
+Whoever sends more than five times as many altogether is refused before anything else is done, so a flood from one address doesn't keep others from the portal.
 
 Independently of that, at most 10 of these requests are handled at the same time, and at most 5 from one address. The others get the
 status 503 at once, and can be repeated after a few seconds. The portal also has its own connections to the database. That way
-a flood of requests to it can slow down the panel and the services behind the gateway, but not stop them.
+a flood of requests to it can slow down the panel, but not stop it. The services behind the gateway don't depend on `webapp` for
+their requests.
 
-TinyPKI opens up to 56 connections to PostgreSQL altogether, which matters if it shares the server with something else.
+TinyPKI opens up to 72 connections to PostgreSQL altogether, 16 of them from `gateway-dmz`, which matters if it shares the server with something else.
 
 ### Logs and audit events
 
 The containers' logs are limited to 100 MB each (500 MB for `gateway`, which logs [every request to a service](services.md#who-did-what)), so that nobody can fill the disk. The oldest lines are deleted first. So that a flood of
 requests doesn't push out everything else, `webapp` logs at most 60 requests a minute from one address and 600 altogether among those
-that anybody can send, and once a minute says how many more there were. `/public/healthz` isn't logged. `dmz` has the same limits for what it logs about requests, apart for the
-portal and for the gateway.
+that anybody can send, and once a minute says how many more there were. `/public/healthz` isn't logged. `portal-dmz` has the same limits for what it logs about requests.
+`gateway-dmz` logs each decision, but not the requests for which it only remembers one.
 
 What has to be known later is also in TinyPKI's database, where no stranger can push it out:
 
@@ -366,7 +378,7 @@ of them comes from: the repository, the commit and the workflow. To check it wit
 gh attestation verify oci://ghcr.io/tinypki/tinypki:5.0.0 --repo tinypki/tinypki
 ```
 
-The same goes for the other images: `tinypki-frontend`, `tinypki-dmz`, `tinypki-ca`, `tinypki-gateway`, `tinypki-caddy-portal`,
+The same goes for the other images: `tinypki-frontend`, `tinypki-portal-dmz`, `tinypki-gateway-dmz`, `tinypki-ca`, `tinypki-gateway`, `tinypki-caddy-portal`,
 `tinypki-caddy-http`, `tinypki-caddy-admin` and `tinypki-wildcard`. What an image consists of (SBOM), and how it was built, is stored with it:
 
 ```
@@ -397,11 +409,13 @@ scanner will show similar ones. Such a list says less about the security of an i
 | `tinypki-wildcard` | the official lego image, with a small program of the same kind that starts lego |
 | `tinypki-frontend` | the official Caddy image, with the panel's files |
 | `tinypki-ca` | Smallstep's official Step CA image, with a tool for moving its old databases, built from Smallstep's source code |
-| `tinypki-dmz` | nothing but TinyPKI's own program, which uses only Go's standard library |
+| `tinypki-portal-dmz` | nothing but TinyPKI's own program, which uses only Go's standard library |
+| `tinypki-gateway-dmz` | the same, with one library: `github.com/lib/pq`, which connects to PostgreSQL |
 
 PostgreSQL is used as its maintainers publish it. A vulnerability in one of these
 images is therefore in the original, too. In 5.0.0-rc1, all that were listed for `tinypki`, `tinypki-frontend` and `tinypki-ca`
-were also in the official images below them, and there were none in `tinypki-dmz`.
+were also in the official images below them, and there were none in the one that is now called
+`tinypki-portal-dmz`.
 
 **What they mean.** A scanner compares version numbers. It finds that an affected version is present, but not whether anybody can
 reach the affected code, let alone exploit it. Some examples from 5.0.0-rc1:
@@ -496,8 +510,9 @@ once, also to certificates issued before. A client certificate signs in to the p
   any other provisioner of the CA isn't enough, also if it's registered in TinyPKI),
 * it is in TinyPKI's index of Step CA's database, not expired and not revoked.
 
-Revoking a certificate in TinyPKI takes effect immediately, revoking it with other tools within seconds. If TinyPKI
-can't read Step CA's database for 30 seconds, nobody can sign in (`503 INDEX_STALE`) until it works again, because
+Revoking a certificate in TinyPKI takes effect in the panel immediately, and at the [services](services.md) within 5 seconds. Revoking it
+with other tools takes a few seconds more. If TinyPKI
+can't read Step CA's database for 30 seconds, nobody can sign in or use a service (`503 INDEX_STALE`) until it works again, because
 revocations could be missing from the index. Removing an administrator revokes all of their valid certificates
 (reason "privilege withdrawn") and deletes administrator invitations with their name that weren't redeemed, so neither
 works any more, also if the same name is invited again. The last administrator with a valid certificate can't be removed. Deleting an administrator invitation that
@@ -546,22 +561,12 @@ of its own for collaborators, whose certificates are only for clients:
 
 Don't allow signing in to the panel with it. Leave the blueprint `admin`, and others for panel users, with `tinypki`.
 
-### Certificates without access to the panel
-
-Somebody who opens `https://TINYPKI_HOSTNAME` with a valid certificate sees that it works, and which
-[services](services.md) they can use. Panel users also find a link to the panel there. With
-`TINYPKI_LANDING_URL=https://intranet.example.com` in `.env`, there is also a button that takes them there. All other
-endpoints of the API still refuse them; revoked and expired certificates are errors.
-
 ### An expired certificate in the browser
 
-Nobody needs a certificate to open `https://TINYPKI_HOSTNAME`, but one that the browser presents must be valid. With an expired one, or
-one of another CA, the connection fails and the browser shows an error of its own, such as `ERR_BAD_SSL_CLIENT_AUTH_CERT`. This
-happens to collaborators who come for a new certificate after the old one has expired. They can:
-
-* choose "Cancel" when the browser asks for a certificate. It remembers the choice until it's restarted, so restart it or open a
-  private window to be asked again;
-* or delete the expired certificate from the browser or the system.
+The portal at `https://TINYPKI_HOSTNAME:TINYPKI_PORTAL_PORT` never asks for a certificate, so collaborators can always get a new one there.
+The services and the panel do: with an expired certificate, or one of another CA, the connection fails and the browser shows an error of
+its own, such as `ERR_BAD_SSL_CLIENT_AUTH_CERT`. Browsers remember which certificate was chosen until they are restarted, so restart
+the browser after installing the new one, and delete the expired one.
 
 ## Inviting collaborators
 
@@ -895,7 +900,8 @@ With the database of such a version, `webapp` doesn't start, and says `Can't loc
    docker compose pull
    docker compose up -d
    ```
-   The database is updated on start. `docker compose exec webapp python -m app.cli doctor` checks the result.
+   The database is updated on start. `gateway-dmz` works only with the database of its own version: if the versions of the images differ,
+   it stops, says so in its log, and nobody can use a service. `docker compose exec webapp python -m app.cli doctor` checks the result.
 
 In the [attach mode](attach.md) it's the same with `compose.attach.yml`, and with [its own backup](attach.md#backups).
 
@@ -1166,7 +1172,7 @@ In the attach mode, clients connect to your own Step CA, as before.
 
 With `STEPCA_BIND`, Step CA's whole API can be reached at that address, as in every installation of Step CA without TinyPKI, and
 not only ACME. Changes need a certificate or a token there, but the list of provisioners, with their encrypted keys, is public.
-TinyPKI's DMZ is for what faces the Internet, and doesn't protect this port. So use an address in a network that you trust, and
+The programs that protect what [faces the Internet](#between-the-internet-and-tinypki) don't protect this port. So use an address in a network that you trust, and
 **don't open the port to the Internet**: `0.0.0.0` means all addresses of the machine, and Docker opens the port
 [past the firewall](#panel-and-extranet) of `ufw` and `firewalld`.
 

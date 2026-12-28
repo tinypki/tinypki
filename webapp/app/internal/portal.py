@@ -1,8 +1,8 @@
 """
 Keeps the portal, which anybody can send requests to, from taking what the rest of TinyPKI needs to answer.
 
-Everything runs in one process, and the gateway asks it about every request to a service: if it stopped answering, all
-services would stop with it. That's why the public endpoints
+Everything runs in one process, which also keeps the index of revocations: if it stopped answering, the panel would stop with it,
+and after a while all services too. That's why the public endpoints
   - never wait for the database in the event loop, which every other request needs (off_the_loop),
   - have database connections of their own (dependencies.portal_engine),
   - are only handled a few at a time (Admission), and fewer from one address; the others are refused at once instead of piling up.
@@ -17,9 +17,7 @@ from typing import Callable
 from fastapi import Request
 from sqlmodel import Session
 
-from .access import ME_PATH
 from .exc import TinyPKIError, TinyPKIErrorReason
-from .proxy import Proxy, sending_proxy
 from .rate_limit import RateLimit, client_bucket
 from ..config import TINYPKI_REDEEM_RATE_LIMIT
 from ..dependencies import PORTAL_CONNECTIONS, portal_engine
@@ -56,7 +54,7 @@ PLACES_PER_ADDRESS = PORTAL_CONNECTIONS // 2
 class Admission:
     """
     How many requests are handled at the same time, altogether and from one address. Only used in the event loop, so it needs no
-    lock. The DMZ passes a request on when it has all of it, so nobody can hold a place by sending one slowly.
+    lock. portal-dmz passes a request on when it has all of it, so nobody can hold a place by sending one slowly.
 
     An address that sends too many is refused before it gets a place. The endpoints have lower limits of their own, but those
     are checked by requests that already have one: a flood from a single address would take all places just to be refused.
@@ -86,11 +84,10 @@ class Admission:
 
 
 # Each request has one connection, so none of them waits for another one's. The rate is what the endpoints' own limits allow
-# together (routers/public_api_redeem.py), and as many again as for redeeming for ME_PATH, which has none
-admission = Admission(PORTAL_CONNECTIONS, PLACES_PER_ADDRESS, RateLimit(TINYPKI_REDEEM_RATE_LIMIT * (1 + 4 + 1)))
+# together (routers/public_api_redeem.py)
+admission = Admission(PORTAL_CONNECTIONS, PLACES_PER_ADDRESS, RateLimit(TINYPKI_REDEEM_RATE_LIMIT * (1 + 4)))
 
 
 def needs_admission(request: Request) -> bool:
     """The other public endpoints answer from memory."""
-    path = request.scope["path"]
-    return path.startswith("/public/api/redeem/") or (path == ME_PATH and sending_proxy(request) is Proxy.EXTRANET)
+    return request.scope["path"].startswith("/public/api/redeem/")

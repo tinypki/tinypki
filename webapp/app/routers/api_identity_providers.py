@@ -16,7 +16,7 @@ from ..internal.enrollment import (begin_sign_in, find_enrollment, finish_sign_i
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.features import SIGN_IN, check_enrollment_enabled, check_kind_enabled, needs_any
 from ..internal.identity import ATTRIBUTE_NAME, Profile, encrypt_client_secret, redirect_uri
-from ..internal.gateway import check_not_in_groups, forget_decisions
+from ..internal.gateway import check_not_in_groups
 from ..internal.invitation_logic import delete_invitation
 from ..internal.util import utc_now
 from ..internal.self_service import cancel_pending
@@ -185,7 +185,6 @@ def route_api_update_identity_provider(
     check_kind_enabled(body.kind)
     out = _save(session, provider, body, request)
     # accounts belong to its issuer
-    forget_decisions()
     return out
 
 

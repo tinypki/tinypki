@@ -6,7 +6,7 @@ the panel have other ones, whose configuration never changes.
 TinyPKI writes it to TINYPKI_GATEWAY_DIR, next to Step CA's certificates, and Caddy imports it and reloads it when it
 changes (see compose.yml). What it does for each service is in service.caddy.j2. Everything that comes from an administrator
 is validated so strictly that it can't be anything but a value in this file, and checked again when it's written. Every
-request first goes to TinyPKI, through the DMZ; if it doesn't answer, nobody gets through.
+request first goes to gateway-dmz; if that doesn't answer, nobody gets through.
 
 The certificates for the services' hostnames are from the public CA that Caddy is configured with, or there is a wildcard one
 for all of them. Without a public CA, TinyPKI issues them itself (server_cert.py).
@@ -28,10 +28,8 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from pydantic import AfterValidator, StringConstraints
 from sqlmodel import Session, select
 
-from .access import GATEWAY_PATH
 from .exc import NoDefaultProvisioner
 from .features import DISABLED, Feature
-from .gateway import forget_decisions
 from .server_cert import ensure_server_cert, is_issued_here
 from ..config import LOG_NAME, SERVICES_HSTS, STEPCA_URL, TINYPKI_ADMIN_URL, TINYPKI_GATEWAY_DIR, TINYPKI_PUBLIC_URL, \
     WILDCARD_DOMAIN
@@ -51,8 +49,8 @@ _HOSTNAME = re.compile(rf"{_LABEL}(\.{_LABEL})+")
 # names of containers may have underscores
 _UPSTREAM_HOST = re.compile(r"[a-z0-9]([a-z0-9_.-]{0,251}[a-z0-9])?")
 # services of the bundle itself. The reverse proxy is trusted by some of them
-_OWN_HOSTS = {"webapp", "frontend", "ca", "db", "caddy-admin", "caddy-portal", "caddy-http", "wildcard", "dmz",
-              "gateway", "secrets", "bootstrap"}
+_OWN_HOSTS = {"webapp", "frontend", "ca", "db", "caddy-admin", "caddy-portal", "caddy-http", "wildcard", "portal-dmz",
+              "gateway-dmz", "gateway", "secrets", "bootstrap"}
 
 
 # --- validation ---
@@ -202,7 +200,6 @@ def render_service(service: Service, directory: str) -> str:
         certificate=_certificate_path(service.hostname, directory),
         hsts=SERVICES_HSTS,
         foreign_requests=service.foreign_requests,
-        gateway_path=GATEWAY_PATH,
         upstream=service.upstream,
         upstream_host=service.upstream_host,
         upstream_ca=_base64_der(service.upstream_ca) if service.upstream_ca and service.upstream.startswith("https://") else [],
@@ -274,7 +271,6 @@ async def _prepare(service: Service, directory: str) -> str:
 
 async def publish_services() -> None:
     """Write the configuration, after issuing the certificates it needs. Services without one are left out."""
-    forget_decisions()
 
     if not TINYPKI_GATEWAY_DIR:
         return

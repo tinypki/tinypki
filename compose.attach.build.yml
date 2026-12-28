@@ -9,12 +9,14 @@ services:
     build: webapp
   frontend:
     build: frontend
-  dmz:
+  portal-dmz:
     build:
       context: frontend
-      target: dmz
+      target: portal-dmz
       additional_contexts:
-        dmz-source: dmz
+        portal-dmz-source: portal-dmz
+  gateway-dmz:
+    build: gateway-dmz
   caddy-admin:
     build:
       context: caddy

@@ -9,7 +9,7 @@ from collections import Counter
 
 from starlette.requests import Request
 
-from .access import GATEWAY_PATH, ME_PATH
+from .access import ME_PATH
 from .proxy import Proxy, client_address, sends_certificate, sending_proxy
 from .rate_limit import RateLimit, client_bucket
 
@@ -24,7 +24,7 @@ MAX_ADDRESSES = 1000
 
 def is_open_to_anybody(request: Request) -> bool:
     path = request.scope["path"]
-    return (path.startswith("/public/") or path in (ME_PATH, GATEWAY_PATH) or sending_proxy(request) is not Proxy.PANEL
+    return (path.startswith("/public/") or path == ME_PATH or sending_proxy(request) is not Proxy.PANEL
             or not sends_certificate(request))
 
 

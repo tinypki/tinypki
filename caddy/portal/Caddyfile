@@ -41,19 +41,14 @@
 	}
 }
 
-# the portal; users without a certificate can use it too
+# the portal. It never asks for a client certificate: people come here to get one
 {$TINYPKI_HOSTNAME} {
 	import hsts-{$HSTS}
-	reverse_proxy dmz:8080 {
-		# this proxy's token and the verified client certificate, if there is one, in one header
-		header_up X-TinyPKI-Proxy "{$PROXY_AUTH_TOKEN} {tls_client_certificate_der_base64}"
+	reverse_proxy portal-dmz:8080 {
+		header_up X-TinyPKI-Proxy "{$PROXY_AUTH_TOKEN}"
 	}
 	tls {$CERTIFICATE_FILE} {$CERTIFICATE_FILE} {
-		client_auth {
-			mode verify_if_given
-			trust_pool file {
-				pem_file /run/tinypki/portal/roots.pem /run/tinypki/portal/intermediates.pem
-			}
-		}
+		# Caddy's default. With a public CA there is no file, and then this can't be empty
+		protocols tls1.2 tls1.3
 	}
 }

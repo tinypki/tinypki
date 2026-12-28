@@ -9,9 +9,9 @@ is never read from a header that the proxy forwarded from the client, and a prox
 thereby replaces) the certificate too.
 
 Two of them have a token. The panel's reverse proxy is only reachable by administrators and operators. For the extranet it's
-the DMZ (dmz/), a program that the reverse proxies facing the Internet send their requests to. Certificates aren't secret:
-somebody who took it over could send an administrator's. That's why requests with its token only get to what the extranet
-needs (access.py), whatever certificate comes with them.
+portal-dmz, a program that the portal's reverse proxy sends its requests to. It never sends a certificate, but certificates
+aren't secret: somebody who took it over could send an administrator's. That's why requests with its token only get to what the
+extranet needs (access.py), whatever certificate comes with them. The services' reverse proxy asks gateway-dmz, never TinyPKI.
 """
 import base64
 import enum
@@ -24,7 +24,7 @@ from cryptography.x509 import load_pem_x509_certificate
 from fastapi import Request
 
 from .exc import TinyPKIError, TinyPKIErrorReason
-from ..config import DMZ_AUTH_TOKEN, PROXY_AUTH_TOKEN
+from ..config import PORTAL_DMZ_AUTH_TOKEN, PROXY_AUTH_TOKEN
 
 PROXY_HEADER = "x-tinypki-proxy"
 
@@ -34,7 +34,7 @@ _CADDY_PLACEHOLDER = "{http.request.tls.client.certificate_der_base64}"
 
 class Proxy(enum.Enum):
     PANEL = PROXY_AUTH_TOKEN
-    EXTRANET = DMZ_AUTH_TOKEN
+    EXTRANET = PORTAL_DMZ_AUTH_TOKEN
 
 
 def _split(request: Request) -> tuple[Optional[Proxy], str]:

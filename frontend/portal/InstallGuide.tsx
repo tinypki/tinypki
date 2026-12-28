@@ -1,4 +1,4 @@
-import {Button, Flex, Select, Typography} from "antd";
+import {Flex, Select, Typography} from "antd";
 import {useState} from "react";
 
 import {useTexts} from "./language";
@@ -29,8 +29,6 @@ export function InstallGuide() {
                 {t.install[platform].map((step) => <li key={step}><Step text={step}/></li>)}
             </ol>
             <Typography.Text type="secondary">{t.afterInstall}</Typography.Text>
-            {/* a new tab: the file can't be downloaded again once this page is closed */}
-            <Button href="/" target="_blank" block>{t.checkCertificate}</Button>
         </Flex>
     );
 }

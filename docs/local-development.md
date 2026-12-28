@@ -72,12 +72,26 @@ installing a certificate, use the names that buttons and menus have in that lang
 The API's messages are in English. `messages.ts` lists the ones that the portal translates, and shows others as they are. If you change
 such a message, change it there, too; a test compares them.
 
-## DMZ
+## portal-dmz and gateway-dmz
 
-`dmz/` is the Go program between the Internet-facing reverse proxies and the webapp. It has no dependencies. `endpoints.go` lists
+`portal-dmz/` is the Go program between the portal's reverse proxy and the webapp. It has no dependencies. `endpoints.go` lists
 what it lets through: **a new public endpoint, parameter or field of the API has to be added there too**; the end-to-end tests
 compare the list with the API's description. Its image is built by `frontend/Dockerfile`, because it contains the portal.
-`python3 tests/checks.py dmz` runs its tests without Go on your machine.
+
+`gateway-dmz/` is the Go program that decides who can use the services behind the gateway. It reads the webapp's database, so the two
+have to agree:
+
+* **A new migration** needs its number in `expectedSchema` in `store.go`, after checking that the queries there still mean the same.
+  gateway-dmz refuses to work with any other schema. A test fails if the number isn't the newest one.
+* **A new column in its queries** has to be added to `webapp/app/internal/gateway_role.py`, or its role in the database can't read it.
+* **The rules of who gets in** are there twice: in `decide.go` and `certificate.go`, and for what the panel shows in
+  `webapp/app/internal/gateway.py`. `gateway-dmz/testdata/decisions.json` has certificates and hundreds of cases with the expected
+  answers, which the tests of both check. How to write it anew after a change is at the top of `webapp/tests/test_gateway_decisions.py`.
+
+**It has to stay small and easy to read**: whoever wants to know who gets in should be able to read all of it. `authorize.go` has every
+condition, one after another; the database's driver is its only dependency.
+
+`python3 tests/checks.py portal-dmz` and `gateway-dmz` run their tests without Go on your machine.
 
 ## Reverse proxies
 
@@ -99,7 +113,7 @@ Nothing is updated by itself, security fixes included:
   changing the first one, write the second one with the command at its top. The image can't be built if they don't match.
   The tools of the [checks](#checks) are in `[dependency-groups]` and `webapp/requirements-dev.txt` in the same way.
 * **npm:** `package-lock.json` in `frontend/` and `webapp/swagger-ui/`.
-* **Go:** `dmz/` and `caddy/` have no dependencies; `images/tinypki-ca/Dockerfile` names a commit of Step CA's repository, whose `go.sum` pins the rest.
+* **Go:** `portal-dmz/` and `caddy/` have no dependencies, and `gateway-dmz/` has one, the driver for PostgreSQL, pinned by its `go.sum`; `images/tinypki-ca/Dockerfile` names a commit of Step CA's repository, whose `go.sum` pins the rest.
 * **Images:** the digests in the Dockerfiles, compose files and `tests/checks.py`, next to the tags. Change both; the digest of a tag is shown by
   `docker buildx imagetools inspect <image>:<tag>`. It must be the one of the whole list of platforms, which is the first in the output.
 * **Actions:** the commits in `.github/workflows/ci.yml`, with the versions in comments.
@@ -116,13 +130,14 @@ What can be checked without starting TinyPKI, in less than a minute. It only nee
 
 ```
 python3 tests/checks.py                    # everything
-python3 tests/checks.py pytest -k redeem   # or ruff, mypy, dmz, caddy, shellcheck; the rest is passed on to it
+python3 tests/checks.py pytest -k redeem   # or ruff, mypy, portal-dmz, gateway-dmz, caddy, shellcheck; the rest is passed on to it
 ```
 
 * `ruff` and `mypy`: the linter and the type checker, configured in `webapp/pyproject.toml`.
-* `pytest`: the webapp's unit tests (`webapp/tests`), and `tests/static`, which compares `compose.yml` with `compose.attach.yml`. **What
+* `pytest`: the webapp's unit tests (`webapp/tests`), and `tests/static`, which compares `compose.yml` with `compose.attach.yml`, and what the webapp and the Go
+  programs have to agree about. **What
   both files have must be the same in them**; the differences that are meant to be are listed in the test.
-* `dmz` and `caddy`: formatting, `go vet` and the tests of the DMZ and of the programs that start the reverse proxies.
+* `portal-dmz`, `gateway-dmz` and `caddy`: formatting, `go vet` and the tests of these two and of the programs that start the reverse proxies.
 * `shellcheck`: the shell scripts.
 
 The frontend's tests and type check run when its image is built.
@@ -130,7 +145,7 @@ The frontend's tests and type check run when its image is built.
 ## End-to-end tests
 
 `tests/e2e/e2e.py` starts the bundle (three times) and the attach mode in their own compose projects (ports 19000-19457) and
-goes through installation, the separation of the panel, the extranet and the DMZ, onboarding of the first administrator, sign-in, direct requests to the webapp without
+goes through installation, the separation of the panel, the extranet and what is behind it, onboarding of the first administrator, sign-in, direct requests to the webapp without
 the reverse proxy, Step CA's configuration, administrators, revocation, the CRL, doctor, backup and restore, the
 rate limit, attaching to a separate Step CA, and operators, identity providers and one-time codes, for which
 `tests/e2e/mock_services.py` plays an OpenID Connect and an OAuth 2.0 provider, an SMTP server and Twilio, and services behind the reverse proxy

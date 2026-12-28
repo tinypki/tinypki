@@ -15,7 +15,7 @@ from .config import LOG_JSON_FORMAT, LOG_LEVEL
 from .config import UNSAFE_OVERRIDE_CLIENT_CN, TINYPKI_ADMIN_DIR, TINYPKI_GATEWAY_DIR, TINYPKI_PORTAL_DIR
 from .dbmodels.tinypki import AdminRole
 from .indexer import indexer
-from .internal.access import GATEWAY_PATH, ME_PATH, check_proxy, check_role, is_public_path
+from .internal.access import ME_PATH, check_proxy, check_role, is_public_path
 from .internal.api_examples import AUTH_ERRORS, VALIDATION_ERROR
 from .internal.client_auth import authenticate_client_cert
 from .internal.cross_site import is_cross_site
@@ -29,7 +29,7 @@ from .internal.step_admin import keep_renewal_off
 from .stepapi.ca_fingerprint import StepCARootMismatch, is_root_mismatch, write_ca_bundle
 from .internal.exc import TinyPKIError, TinyPKIErrorReason, describe_validation_errors, http_error_response
 from .routers import public_api_proxy, public_api_redeem, api_x509, api_blueprints, api_invitations, api_admins, \
-    api_accounts, api_identity_providers, api_provisioners, api_services, api_session, api_webhooks, gateway, public_docs, step_ca
+    api_accounts, api_identity_providers, api_provisioners, api_services, api_session, api_webhooks, public_docs, step_ca
 from .version import VERSION
 
 
@@ -130,8 +130,7 @@ async def check_client_cert(request: Request, call_next):
 
 
 async def authenticate(request: Request, call_next):
-    # the gateway asks about collaborators who mostly have no access to the panel
-    if is_public_path(request) or request.scope["path"] == GATEWAY_PATH:
+    if is_public_path(request):
         return await call_next(request)
 
     try:
@@ -243,8 +242,6 @@ public_docs.install(app)
 app.include_router(public_api_proxy.router)
 app.include_router(public_api_redeem.progress_router)
 app.include_router(public_api_redeem.router)
-
-app.include_router(gateway.router)
 
 # API for authenticated users
 for module in (api_x509, api_blueprints, api_invitations, api_admins, api_accounts, api_identity_providers,

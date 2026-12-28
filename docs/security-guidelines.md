@@ -24,9 +24,9 @@
    CA, give the role only to those you would also give Step CA's super admin to, and keep Step CA's API
    unreachable for everyone else. The bundle publishes it on `127.0.0.1` only; with [`STEPCA_BIND`](setup-guide.md#who-can-reach-step-ca),
    everybody in that network can reach it.
-5. Never expose the `webapp` container's port to anything but the panel's reverse proxy and `dmz`. They authenticate themselves
-   and pass the verified client certificate in the `X-TinyPKI-Proxy` header; `webapp` trusts whoever knows the token. The DMZ's
-   token opens only what the extranet offers. The panel's token opens everything, so never give it to a reverse proxy that
+5. Never expose the `webapp` container's port to anything but the panel's reverse proxy and `portal-dmz`. They authenticate themselves
+   and pass the verified client certificate in the `X-TinyPKI-Proxy` header; `webapp` trusts whoever knows the token. The token of
+   `portal-dmz` opens only what the portal offers. The panel's token opens everything, so never give it to a reverse proxy that
    faces the Internet.
 6. Removing a TinyPKI administrator revokes their certificates, and an administrator invitation is refused while
    valid certificates with the same name exist: administrators are recognized by the alternative names in their certificate.
@@ -68,15 +68,17 @@
     set `TINYPKI_DISABLE_GATEWAY`.
 13. Only the extranet needs to be reachable from the Internet. Keep the panel on a VPN or an SSH tunnel, as it is by default: see
     [Panel and extranet](setup-guide.md#panel-and-extranet). The parts that face the Internet can't connect to `webapp`, Step CA and the
-    database, only to the [DMZ](setup-guide.md#the-dmz). Don't connect them to its other networks. Whoever took one of them over
+    database, only to [`portal-dmz` and `gateway-dmz`](setup-guide.md#between-the-internet-and-tinypki). Don't connect them to its other networks. Whoever took one of them over
     could still see what passes through it:
-    * `caddy-portal` or `dmz`: codes of invitations and keys of certificates that the server generates. They could also exchange
+    * `caddy-portal` or `portal-dmz`: codes of invitations and keys of certificates that the server generates. They could also exchange
       a certificate signing request for their own;
     * `caddy-http`: nothing that is secret. It could withhold the CRL or answer with an older one, mislead users who open an
       address with `http://`, or get a certificate of a public CA with `http-01` for your hostnames;
-    * `gateway` or `dmz`: they could let anybody into published services, and `gateway` sees everything collaborators do there.
+    * `gateway` or `gateway-dmz`: they could let anybody into published services, and `gateway` sees everything collaborators do there.
+      `gateway-dmz` can read who may use what, and which certificates there are, but no keys, passwords or codes. It could add false
+      audit events, but can't read or delete any.
 
-    If that happens, create the containers anew (`docker compose up -d --force-recreate caddy-portal gateway caddy-http dmz`) and
+    If that happens, create the containers anew (`docker compose up -d --force-recreate caddy-portal gateway caddy-http portal-dmz gateway-dmz`) and
     revoke
     certificates issued at that time.
 14. Before an update, [verify the images](setup-guide.md#verifying-the-images): the workflow that builds them signs where they come

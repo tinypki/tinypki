@@ -23,10 +23,9 @@ import (
 )
 
 const (
-	webappToken  = "webapp-token-0123456789"
-	portalToken  = "portal-token-0123456789"
-	gatewayToken = "gateway-token-0123456789"
-	adminURL     = "https://admin.example.lan:8443"
+	webappToken = "webapp-token-0123456789"
+	portalToken = "portal-token-0123456789"
+	adminURL    = "https://admin.example.lan:8443"
 )
 
 var session = strings.Repeat("s", 43)
@@ -46,8 +45,7 @@ func setUp(t *testing.T, reply http.HandlerFunc) (http.Handler, *[]received) {
 		reply(w, r)
 	}))
 	t.Cleanup(webapp.Close)
-	s, err := newServer(config{webappURL: webapp.URL, adminURL: adminURL, webappToken: webappToken, portalToken: portalToken,
-		gatewayToken: gatewayToken})
+	s, err := newServer(config{webappURL: webapp.URL, adminURL: adminURL, webappToken: webappToken, portalToken: portalToken})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +61,7 @@ func jsonReply(status int, content string) http.HandlerFunc {
 }
 
 func send(h http.Handler, method, target, body string, headers ...string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, "http://dmz:8080/", strings.NewReader(body))
+	r := httptest.NewRequest(method, "http://portal-dmz:8080/", strings.NewReader(body))
 	r.URL, _ = url.ParseRequestURI(target)
 	r.Header.Set(proxyHeader, portalToken)
 	if body != "" {
@@ -106,7 +104,7 @@ func csr(t *testing.T, key crypto.Signer, algorithm x509.SignatureAlgorithm) str
 func TestOnlyReverseProxies(t *testing.T) {
 	h, got := setUp(t, jsonReply(200, "{}"))
 	for _, token := range []string{"", "wrong", webappToken, " ", "Portal-token-0123456789"} {
-		for _, path := range []string{"/", "/public/healthz", "/api/me", "/internal/gateway/authorize?hostname=a.test"} {
+		for _, path := range []string{"/", "/public/healthz", "/public/api/redeem/providers"} {
 			if w := send(h, "GET", path, "", proxyHeader, token); w.Code != 401 {
 				t.Errorf("token %q, %s: %d", token, path, w.Code)
 			}
@@ -118,14 +116,9 @@ func TestOnlyReverseProxies(t *testing.T) {
 	if h.ServeHTTP(w, r); w.Code != 401 {
 		t.Errorf("two headers: %d", w.Code)
 	}
-	// each token has its own part
-	if w := send(h, "GET", "/internal/gateway/authorize?hostname=a.test", ""); w.Code != 404 {
-		t.Errorf("the portal asks about services: %d", w.Code)
-	}
-	for _, path := range []string{"/", "/public/healthz", "/api/me", "/public/api/redeem/providers"} {
-		if w := send(h, "GET", path, "", proxyHeader, gatewayToken); w.Code != 404 {
-			t.Errorf("the gateway uses the portal's %s: %d", path, w.Code)
-		}
+	// a certificate after the token, as the other reverse proxies send it, has no place here
+	if w := send(h, "GET", "/public/healthz", "", proxyHeader, portalToken+" "+base64.StdEncoding.EncodeToString(certificate(t))); w.Code != 401 {
+		t.Errorf("with a certificate: %d", w.Code)
 	}
 	if len(*got) != 0 {
 		t.Errorf("%d requests reached the webapp", len(*got))
@@ -160,14 +153,14 @@ func TestCRLWithoutToken(t *testing.T) {
 
 func TestNothingElseReachesTheWebapp(t *testing.T) {
 	h, got := setUp(t, jsonReply(200, "{}"))
-	for _, path := range []string{"/api/admins", "/api/me/", "/api/me/../admins", "/api%2Fme", "/api/m%65%2f", "//api/me", "/openapi.json",
+	for _, path := range []string{"/api/admins", "/api/me", "/api/me/", "/api/me/../admins", "/api%2Fme", "/api/m%65%2f", "//api/me", "/openapi.json",
 		"/public/docs", "/public/api/", "/public/api/../../api/admins", "/public/api/%2e%2e/admins", "/public/api/crl/", "/public/x",
 		"/internal/gateway/authorize", "/assets/missing.js", "/assets/../index.html", "/vendor/", "/..%2fetc/passwd"} {
 		if w := send(h, "GET", path, ""); w.Code != 404 {
 			t.Errorf("%s: %d", path, w.Code)
 		}
 	}
-	for _, c := range [][2]string{{"POST", "/api/me"}, {"PUT", "/public/healthz"}, {"DELETE", "/public/api/redeem/init"},
+	for _, c := range [][2]string{{"PUT", "/public/healthz"}, {"DELETE", "/public/api/redeem/init"},
 		{"GET", "/public/api/redeem/init"}, {"CONNECT", "/public/api/crl"}} {
 		if w := send(h, c[0], c[1], ""); w.Code != 405 {
 			t.Errorf("%v: %d", c, w.Code)
@@ -194,7 +187,7 @@ func TestRequestsAreMadeAnew(t *testing.T) {
 		t.Errorf("%s %s", r.URL, r.body)
 	}
 	want := map[string]string{proxyHeader: webappToken, "X-Forwarded-For": "10.1.2.3", "Cookie": sessionCookie + "=" + session,
-		"User-Agent": "tinypki-dmz", "Accept": "application/json", "Content-Type": "application/json"}
+		"User-Agent": "tinypki-portal-dmz", "Accept": "application/json", "Content-Type": "application/json"}
 	for name, value := range want {
 		if r.Header.Get(name) != value {
 			t.Errorf("%s: %q", name, r.Header.Get(name))
@@ -204,9 +197,8 @@ func TestRequestsAreMadeAnew(t *testing.T) {
 		t.Errorf("headers: %v", r.Header)
 	}
 
-	// where there is no use for the session or the certificate, they stay here
-	send(h, "GET", "/public/api/redeem/providers", "", "Cookie", sessionCookie+"="+session, proxyHeader, portalToken+" "+
-		base64.StdEncoding.EncodeToString(certificate(t)))
+	// where there is no use for the session, it stays here
+	send(h, "GET", "/public/api/redeem/providers", "", "Cookie", sessionCookie+"="+session)
 	if r := (*got)[1]; r.Header.Get("Cookie") != "" || r.Header.Get(proxyHeader) != webappToken {
 		t.Errorf("headers: %v", r.Header)
 	}
@@ -343,88 +335,6 @@ func TestCostlyCSR(t *testing.T) {
 	}
 }
 
-func TestCertificate(t *testing.T) {
-	h, got := setUp(t, jsonReply(200, "{}"))
-	der := certificate(t)
-	encoded := base64.StdEncoding.EncodeToString(der)
-	nginx := url.PathEscape(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
-	for _, c := range []struct {
-		sent, passedOn string
-		status         int
-	}{
-		{encoded, webappToken + " " + encoded, 200}, {nginx, webappToken + " " + encoded, 200}, {"", webappToken, 200},
-		{caddyPlaceholder, webappToken, 200}, {"MIIx", "", 401}, {encoded + " " + encoded, "", 401}, {encoded + "AAAA", "", 401}, {"%zz", "", 401},
-	} {
-		*got = nil
-		w := send(h, "GET", "/api/me", "", proxyHeader, portalToken+" "+c.sent)
-		if w.Code != c.status || (c.status == 200 && (*got)[0].Header.Get(proxyHeader) != c.passedOn) || (c.status != 200 && len(*got) > 0) {
-			t.Errorf("%.30s: %d, %d requests", c.sent, w.Code, len(*got))
-		}
-	}
-}
-
-func TestAuthorization(t *testing.T) {
-	allowed := func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Remote-User", "grażyna")
-		w.Header().Set("Remote-Groups", "a,b")
-		w.Header().Set("X-Other", "x")
-		w.Header().Set("Set-Cookie", "a=b")
-	}
-	h, got := setUp(t, allowed)
-	der := base64.StdEncoding.EncodeToString(certificate(t))
-	ask := func(h http.Handler, hostname string, headers ...string) *httptest.ResponseRecorder {
-		return send(h, "GET", "/internal/gateway/authorize?hostname="+hostname, "", append([]string{proxyHeader, gatewayToken + " " + der,
-			"X-Forwarded-Host", hostname + ":443", "Cookie", "secret=of-the-service", "Authorization", "Bearer x"}, headers...)...)
-	}
-	w := ask(h, "grafana.example.com")
-	if w.Code != 200 || w.Header().Get("Remote-User") != "grażyna" || w.Header().Get("Remote-Groups") != "a,b" ||
-		w.Header().Get("X-Other") != "" || w.Header().Get("Set-Cookie") != "" {
-		t.Errorf("%d %v", w.Code, w.Header())
-	}
-	r := (*got)[0]
-	if r.URL.String() != "/internal/gateway/authorize?hostname=grafana.example.com" || r.Header.Get(proxyHeader) != webappToken+" "+der ||
-		r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
-		t.Errorf("%s %v", r.URL, r.Header)
-	}
-	for _, hostname := range []string{"", "a", "a.test%2f", "A.test", "a.test&hostname=b.test"} {
-		if w := ask(h, hostname); w.Code != 422 {
-			t.Errorf("%s: %d", hostname, w.Code)
-		}
-	}
-
-	h, got = setUp(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(403)
-		_, _ = io.WriteString(w, "<p>no")
-	})
-	w = ask(h, "a.test", "Accept", "text/html,*/*")
-	if w.Code != 403 || w.Body.String() != "<p>no" || (*got)[0].Header.Get("Accept") != "text/html" ||
-		w.Header().Get("Content-Security-Policy") != refusalCSP {
-		t.Errorf("%d %s %v", w.Code, w.Body, w.Header())
-	}
-	// what the gateway should have noticed itself
-	h, got = setUp(t, allowed)
-	for _, headers := range [][]string{{"Remote-User", "root"}, {"Remote_user", "root"}, {"Remote.Groups", "admins"}, {"REMOTE-email", "a"},
-		{"X_TinyPKI_Proxy", "x"}, {"X-Forwarded-Host", "b.test"}, {"X-Forwarded-Host", ""}, {"X-Forwarded-Host", "a.test.b.test"}} {
-		if w := ask(h, "a.test", headers...); w.Code != 400 && w.Code != 421 {
-			t.Errorf("%v: %d", headers, w.Code)
-		}
-	}
-	if len(*got) != 0 {
-		t.Errorf("the webapp was asked %d times", len(*got))
-	}
-	if w := ask(h, "a.test", "X-Forwarded-Host", "A.test.", "Remote-Addr", "x"); w.Code != 200 {
-		t.Errorf("the same hostname, written in another way: %d", w.Code)
-	}
-	// anything but a clear yes is a no
-	for _, status := range []int{201, 204, 302} {
-		h, _ = setUp(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
-		if w := ask(h, "a.test"); w.Code != 502 {
-			t.Errorf("%d: %d", status, w.Code)
-		}
-	}
-}
-
 func TestFailedSignInShowsThePage(t *testing.T) {
 	html := []string{"Accept", "text/html,application/xhtml+xml;q=0.9"}
 	for _, path := range []string{"sign-in", "callback"} {
@@ -511,7 +421,7 @@ func TestAnswersAreChecked(t *testing.T) {
 	if w := send(h, "GET", "/public/api/redeem/providers", ""); w.Code != 429 || w.Header().Get("Retry-After") != "5" {
 		t.Errorf("an error of the webapp: %d %v", w.Code, w.Header())
 	}
-	s, _ := newServer(config{webappURL: "http://127.0.0.1:1", webappToken: webappToken, portalToken: portalToken, gatewayToken: gatewayToken})
+	s, _ := newServer(config{webappURL: "http://127.0.0.1:1", webappToken: webappToken, portalToken: portalToken})
 	if w := send(s, "GET", "/public/healthz", ""); w.Code != 502 {
 		t.Errorf("no webapp: %d", w.Code)
 	}

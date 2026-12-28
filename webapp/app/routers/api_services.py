@@ -14,7 +14,7 @@ from ..internal.admins import normalize_identity
 from ..internal.api_examples import ROOT_PEM, SERIAL_NO, errors, examples
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.features import Feature, check_any_enabled
-from ..internal.gateway import Rule, certificate_facts, decide_all, forget_decisions, service_url
+from ..internal.gateway import Rule, certificate_facts, decide_all, service_url
 from ..internal.gateway_config import Certificates, HostHeader, ServiceHostname, Upstream, problem_of, publish_services
 from ..internal.validators import NonEmptyStr
 
@@ -134,13 +134,12 @@ def route_api_update_access_group(
         request: Request, name: Annotated[str, Path(examples=["staff"])],
         body: Annotated[AccessGroupUpdate, Body(openapi_examples=examples(**_GROUP_EXAMPLES))],
         session: Session = Depends(get_session)) -> AccessGroupOut:
-    """Takes effect at once."""
+    """Takes effect within 5 seconds."""
     group = _get(session, AccessGroup, name)
     _check_rules(session, body.rules)
     group.rules = body.model_dump(mode="json")["rules"]
     session.add(group)
     session.commit()
-    forget_decisions()
     _log(request, "Access group changed", name=name, rules=group.rules)
     return _group_out(session, group)
 
@@ -158,7 +157,6 @@ def route_api_delete_access_group(request: Request, name: Annotated[str, Path(ex
 
     session.delete(group)
     session.commit()
-    forget_decisions()
     _log(request, "Access group deleted", name=name)
 
 
@@ -285,7 +283,7 @@ async def route_api_update_service(
         request: Request, name: ServiceName,
         body: Annotated[ServiceSettings, Body(openapi_examples=examples(**_SERVICE_EXAMPLES))],
         session: Session = Depends(get_session)) -> ServiceOut:
-    """Who can use it changes at once; the reverse proxy needs a few seconds for the rest."""
+    """Takes effect within seconds."""
     out = await _save(session, _get(session, Service, name), body)
     _log(request, "Service changed", **out.model_dump(exclude={"upstream_ca", "problem"}))
     return out

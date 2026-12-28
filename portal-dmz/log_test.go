@@ -27,17 +27,16 @@ func TestLogOfOneClient(t *testing.T) {
 	if n := strings.Count(out.String(), "\n"); n != linesPerClient {
 		t.Errorf("%d lines", n)
 	}
-	// neither others nor the gateway are affected
+	// others aren't affected
 	send(h, "GET", "/api/other", "", "X-Forwarded-For", "192.0.2.1")
-	send(h, "GET", "/other", "", proxyHeader, gatewayToken, "X-Forwarded-For", "2001:db8::1")
-	if n := strings.Count(out.String(), "\n"); n != linesPerClient+2 {
+	if n := strings.Count(out.String(), "\n"); n != linesPerClient+1 {
 		t.Errorf("%d lines", n)
 	}
 }
 
 func TestLogOfManyClients(t *testing.T) {
 	out := captureLog(t)
-	l := newRequestLog("portal")
+	l := newRequestLog()
 	written := 0
 	for i := range 3 * maxClients {
 		if l.allows(fmt.Sprintf("10.0.%d.%d", i/256, i%256), l.since) {

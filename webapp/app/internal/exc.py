@@ -71,7 +71,6 @@ class TinyPKIErrorReason(Enum):
     ALT_NAME_REQUIRED = "At least one Subject Alternative Name is required. The Common Name is only for showing."
     ADMIN_INVITATION_WITHOUT_IDENTITY = "An invitation to the panel needs a DNS or e-mail SAN to use as the user's identity."
     NOT_ON_EXTRANET = "This isn't available on the extranet. Use the address of the panel."
-    SERVICE_ACCESS_DENIED = "Your certificate doesn't give access to this service."
     SERVICE_ALREADY_EXISTS = "A service with this name or hostname already exists."
     ACCESS_GROUP_ALREADY_EXISTS = "An access group with this name already exists."
     STEPCA_ERROR = "Step CA refused the request."

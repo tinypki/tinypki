@@ -109,7 +109,7 @@ def _object_name(value: str) -> str:
 
 
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-# Of blueprints and identity providers. The portal sends them back, and the DMZ refuses others (checkName in dmz/validate.go)
+# Of blueprints and identity providers. The portal sends them back, and portal-dmz refuses others (checkName in portal-dmz/validate.go)
 ObjectName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100), AfterValidator(_object_name)]
 SubjectAltName = Annotated[str, AfterValidator(validate_subject_alt_name)]
 GoDuration = Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(validate_go_duration)]

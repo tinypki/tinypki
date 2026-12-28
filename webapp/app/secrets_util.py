@@ -20,16 +20,17 @@ def derive_token(master_secret: str, purpose: str) -> str:
     return base64.urlsafe_b64encode(derive_key(master_secret, purpose)).decode("ascii").rstrip("=")
 
 
-# for the webapp: the panel's reverse proxy and the DMZ, which may do different things (internal/proxy.py)
+# for the webapp: the panel's reverse proxy and portal-dmz, which may do different things (internal/proxy.py)
 PROXY_AUTH_PURPOSE = "proxy-auth/v1"
-DMZ_AUTH_PURPOSE = "dmz-auth/v1"
-# for the DMZ (dmz/): the two reverse proxies that face the Internet, which can't connect to the webapp
+PORTAL_DMZ_AUTH_PURPOSE = "dmz-auth/v1"
+# for portal-dmz and gateway-dmz, each from its reverse proxy, which faces the Internet and can't connect to the webapp
 PORTAL_AUTH_PURPOSE = "portal-auth/v1"
 GATEWAY_AUTH_PURPOSE = "gateway-auth/v1"
 
 # uid/gid of the users the official images run as
 UID_TINYPKI = 10001 # ghcr.io/tinypki/tinypki (webapp/Dockerfile)
-UID_DMZ = 10002     # ghcr.io/tinypki/tinypki-dmz (frontend/Dockerfile)
+UID_PORTAL_DMZ = 10002 # ghcr.io/tinypki/tinypki-portal-dmz (frontend/Dockerfile)
+UID_GATEWAY_DMZ = 10007 # ghcr.io/tinypki/tinypki-gateway-dmz (gateway-dmz/Dockerfile)
 UID_STEP = 1000     # smallstep/step-ca
 UID_POSTGRES = 70   # postgres:*-alpine
 # the reverse proxies: Caddy's image has no user of its own, so compose.yml chooses them
@@ -78,12 +79,15 @@ def generate_secrets(root: str, *, attach: bool = False) -> list[str]:
         db/postgres_password      PostgreSQL superuser
         db/stepca_password        password of the "stepca" database role
         db/tinypki_password       password of the "tinypki" database role
-        caddy-admin/proxy_auth_token, dmz/webapp_token
-                                  the panel's and the DMZ's token of the X-TinyPKI-Proxy header for the webapp
-        caddy-portal/proxy_auth_token, gateway/proxy_auth_token
-                                  the same for the DMZ, from the portal's reverse proxy and the services'
-        dmz/portal_token, dmz/gateway_token
-                                  their copies. All these tokens are derived from the master secret
+        db/gateway_password       password of the "tinypki_gateway" database role
+        gateway-dmz/db_password   its copy
+        caddy-admin/proxy_auth_token, portal-dmz/webapp_token
+                                  the panel's and portal-dmz's token of the X-TinyPKI-Proxy header for the webapp
+        caddy-portal/proxy_auth_token, portal-dmz/portal_token
+                                  the same for portal-dmz, from the portal's reverse proxy
+        gateway/proxy_auth_token, gateway-dmz/gateway_token
+                                  the same for gateway-dmz, from the services' reverse proxy. All these tokens are derived from
+                                  the master secret
 
     With attach=True only webapp/tinypki_secret and the tokens are created.
     """
@@ -107,14 +111,14 @@ def generate_secrets(root: str, *, attach: bool = False) -> list[str]:
 
     master = canonical("webapp/tinypki_secret", UID_TINYPKI)
     copy("caddy-admin/proxy_auth_token", derive_token(master, PROXY_AUTH_PURPOSE), UID_CADDY_ADMIN)
-    copy("dmz/webapp_token", derive_token(master, DMZ_AUTH_PURPOSE), UID_DMZ)
+    copy("portal-dmz/webapp_token", derive_token(master, PORTAL_DMZ_AUTH_PURPOSE), UID_PORTAL_DMZ)
 
-    for proxy, owner, name, purpose in (("caddy-portal", UID_CADDY_PORTAL, "portal", PORTAL_AUTH_PURPOSE),
-                                        ("gateway", UID_GATEWAY, "gateway", GATEWAY_AUTH_PURPOSE)):
-        copy(f"{proxy}/proxy_auth_token", derive_token(master, purpose), owner)
-        copy(f"dmz/{name}_token", derive_token(master, purpose), UID_DMZ)
+    copy("caddy-portal/proxy_auth_token", derive_token(master, PORTAL_AUTH_PURPOSE), UID_CADDY_PORTAL)
+    copy("portal-dmz/portal_token", derive_token(master, PORTAL_AUTH_PURPOSE), UID_PORTAL_DMZ)
+    copy("gateway/proxy_auth_token", derive_token(master, GATEWAY_AUTH_PURPOSE), UID_GATEWAY)
+    copy("gateway-dmz/gateway_token", derive_token(master, GATEWAY_AUTH_PURPOSE), UID_GATEWAY_DMZ)
 
-    tokens = ("caddy-admin", "caddy-portal", "gateway", "dmz")
+    tokens = ("caddy-admin", "caddy-portal", "gateway", "portal-dmz", "gateway-dmz")
 
     if attach:
         # attach mode (compose.attach.yml): Step CA and the databases are managed elsewhere
@@ -127,9 +131,11 @@ def generate_secrets(root: str, *, attach: bool = False) -> list[str]:
     canonical("db/postgres_password", UID_POSTGRES)
     stepca_db = canonical("db/stepca_password", UID_POSTGRES)
     tinypki_db = canonical("db/tinypki_password", UID_POSTGRES)
+    gateway_db = canonical("db/gateway_password", UID_POSTGRES)
 
     copy("webapp/db_password", tinypki_db, UID_TINYPKI)
     copy("ca/db_password", stepca_db, UID_STEP)
+    copy("gateway-dmz/db_password", gateway_db, UID_GATEWAY_DMZ)
     copy("bootstrap/stepca_password", ca_password, UID_TINYPKI)
 
     for directory in ("webapp", "bootstrap", "ca", "db", *tokens):

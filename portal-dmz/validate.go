@@ -6,7 +6,6 @@ import (
 	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"net/netip"
@@ -33,12 +32,11 @@ func pattern(expression string, maxLength int) check {
 var (
 	checkRedeemCode = pattern(`[A-Z0-9]{4}(-[A-Z0-9]{4}){4}`, 24)
 	// JWE Compact Serialization
-	checkToken    = pattern(`[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+){4}`, 4096)
-	checkStep     = pattern(`[0-9a-f]{16}`, 16)
-	checkCode     = pattern(`[0-9]{6}`, 6)
-	checkBoolean  = pattern(`true|false`, 5)
-	checkSession  = pattern(`[A-Za-z0-9_-]{43}`, 43)
-	checkHostname = pattern(`[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+`, 253)
+	checkToken   = pattern(`[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+){4}`, 4096)
+	checkStep    = pattern(`[0-9a-f]{16}`, 16)
+	checkCode    = pattern(`[0-9]{6}`, 6)
+	checkBoolean = pattern(`true|false`, 5)
+	checkSession = pattern(`[A-Za-z0-9_-]{43}`, 43)
 	// what TinyPKI sent to the identity provider; "test." marks an administrator's test
 	checkState = pattern(`(test\.)?[A-Za-z0-9_-]{43}`, 48)
 	// RFC 6749: printable ASCII
@@ -113,47 +111,6 @@ func checkCSR(value string) (string, error) {
 		return "", errors.New("The CSR's signature is incorrect.")
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr.Raw})), nil
-}
-
-// what Caddy leaves in place of a certificate that wasn't presented, in some versions
-const caddyPlaceholder = "{http.request.tls.client.certificate_der_base64}"
-
-// The certificate that the reverse proxy verified: Base64 DER (Caddy) or URL-encoded PEM (nginx). Returned as Base64 DER,
-// empty if the client presented none.
-func checkCertificate(value string) (string, error) {
-	value = strings.TrimSpace(value)
-	if value == "" || value == caddyPlaceholder {
-		return "", nil
-	}
-
-	incorrect := errors.New("The certificate can't be read.")
-	if len(value) > 64<<10 {
-		return "", incorrect
-	}
-
-	var der []byte
-	if strings.Contains(value, "%") {
-		text, err := url.PathUnescape(value)
-		if err != nil {
-			return "", incorrect
-		}
-		block, _ := pem.Decode([]byte(text))
-		if block == nil || block.Type != "CERTIFICATE" {
-			return "", incorrect
-		}
-		der = block.Bytes
-	} else {
-		var err error
-		if der, err = base64.StdEncoding.Strict().DecodeString(value); err != nil {
-			return "", incorrect
-		}
-	}
-
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		return "", incorrect
-	}
-	return base64.StdEncoding.EncodeToString(cert.Raw), nil
 }
 
 // The last entry of X-Forwarded-For, which the reverse proxy added itself.

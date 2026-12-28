@@ -17,13 +17,8 @@ export interface Me {
     serial_no: string | null;
     /** null: the certificate is valid, but doesn't give access to the panel. */
     role: PanelRole | null;
-    landing_url: string | null;
-    /** Where collaborators get certificates and find their services. */
+    /** Where collaborators get certificates. */
     portal_url: string | null;
-    /** null for those without access to the panel. */
-    panel_url: string | null;
-    /** Services behind the reverse proxy that the certificate gives access to. */
-    services: { name: string; url: string }[];
     disabled_features: Feature[];
     /** No certificate is issued without a one-time code sent by e-mail or SMS. */
     code_required: boolean;

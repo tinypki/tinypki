@@ -130,16 +130,16 @@ def derive_token(purpose: str) -> str:
 
 
 # Shared secrets in X-TinyPKI-Proxy, followed by the client certificate (internal/proxy.py): the one of the panel's reverse
-# proxy, and the one of the DMZ, which can't use the panel's API with it. Derived from the master secret unless set explicitly
+# proxy, and the one of portal-dmz, which can't use the panel's API with it. Derived from the master secret unless set explicitly
 PROXY_AUTH_TOKEN = get_env_var("PROXY_AUTH_TOKEN") or derive_token(secrets_util.PROXY_AUTH_PURPOSE)
-DMZ_AUTH_TOKEN = get_env_var("DMZ_AUTH_TOKEN") or derive_token(secrets_util.DMZ_AUTH_PURPOSE)
+PORTAL_DMZ_AUTH_TOKEN = get_env_var("PORTAL_DMZ_AUTH_TOKEN") or derive_token(secrets_util.PORTAL_DMZ_AUTH_PURPOSE)
 
-for _name, _token in (("PROXY_AUTH_TOKEN", PROXY_AUTH_TOKEN), ("DMZ_AUTH_TOKEN", DMZ_AUTH_TOKEN)):
+for _name, _token in (("PROXY_AUTH_TOKEN", PROXY_AUTH_TOKEN), ("PORTAL_DMZ_AUTH_TOKEN", PORTAL_DMZ_AUTH_TOKEN)):
     if len(_token) < 16 or any(c.isspace() for c in _token):
         raise ConfigError(f"{_name} must be at least 16 characters long and can't contain whitespace.")
 
-if PROXY_AUTH_TOKEN == DMZ_AUTH_TOKEN:
-    raise ConfigError("PROXY_AUTH_TOKEN and DMZ_AUTH_TOKEN must be different: the extranet must not get the panel's.")
+if PROXY_AUTH_TOKEN == PORTAL_DMZ_AUTH_TOKEN:
+    raise ConfigError("PROXY_AUTH_TOKEN and PORTAL_DMZ_AUTH_TOKEN must be different: the extranet must not get the panel's.")
 
 # --- databases ---
 
@@ -172,12 +172,6 @@ def get_env_url(name: str) -> str | None:
 TINYPKI_PUBLIC_URL = get_env_url("TINYPKI_PUBLIC_URL")
 # The panel and the API, which only administrators and operators need to reach
 TINYPKI_ADMIN_URL = get_env_url("TINYPKI_ADMIN_URL") or TINYPKI_PUBLIC_URL
-
-# Where collaborators are sent whose certificate is valid, but doesn't give access to the panel, e.g. an intranet's home page
-TINYPKI_LANDING_URL = get_env_var("TINYPKI_LANDING_URL")
-
-if TINYPKI_LANDING_URL and not re.match(r"^https?://", TINYPKI_LANDING_URL):
-    raise ConfigError("TINYPKI_LANDING_URL must start with https:// or http://")
 
 # CRL distribution point for certificates issued through TinyPKI's managed provisioner; must equal the Issuing
 # Distribution Point in Step CA's CRL (crl.idpURL). Defaults to TINYPKI_PUBLIC_URL + /public/api/crl

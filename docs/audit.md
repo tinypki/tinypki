@@ -9,7 +9,8 @@ themselves, which TinyPKI uses as their maintainers publish them.
 ## What answers
 
 Only three containers publish ports for the Internet. All three are the official image of Caddy, unchanged, with one configuration file
-and one small program that starts Caddy. Of TinyPKI's own services, they can only connect to `dmz`, and to each other. They aren't cut off
+and one small program that starts Caddy. Of TinyPKI's own services, `caddy-portal` and `caddy-http` can only connect to
+`portal-dmz`, and `gateway` only to `gateway-dmz`. They aren't cut off
 from other networks: `gateway` has to reach the published services, and with `http-01`, Caddy has to reach the public CA.
 
 | Port | Container | Without a certificate of your CA | What decides |
@@ -20,31 +21,41 @@ from other networks: `gateway` has to reach the published services, and with `ht
 
 ```
 Internet ─┬─ 443   gateway ───────┬─ published services
-          │                       │
-          ├─ 8443  caddy-portal ──┼─ dmz ─ webapp ─ Step CA, database
+          │                       └─ gateway-dmz ─ database
+          │
+          ├─ 8443  caddy-portal ──┬─ portal-dmz ─ webapp ─ Step CA, database
           └─ 80    caddy-http ────┘
 ```
 
 ## In what order to read it
 
 1. **[`compose.yml`](../compose.yml)**: `ports` says what is published, and `networks` who can connect to whom. Look at `gateway`,
-   `caddy-portal`, `caddy-http`, `dmz`, and at the end of the file.
+   `caddy-portal`, `caddy-http`, `gateway-dmz`, `portal-dmz`, and at the end of the file.
 2. **The three Caddyfiles** in the table, about 50 lines each. Each one is complete and includes nothing from this repository, except that
    the gateway's imports the services.
 3. **[`service.caddy.j2`](../webapp/app/internal/service.caddy.j2)**: what happens to a request to a published service.
    [`gateway_config.py`](../webapp/app/internal/gateway_config.py) fills it in, and refuses values that could change its meaning.
 4. **How Caddy is started**: `main.go` next to each Caddyfile lists the steps, which are in [`caddy/start/`](../caddy/start). These programs
    see no requests.
-5. **[`dmz/`](../dmz)**, through which everything has to go that gets to `webapp`. It uses only Go's standard library:
-   * [`endpoints.go`](../dmz/endpoints.go): the complete list of what is let through, with every parameter;
-   * [`server.go`](../dmz/server.go): how a request is checked, made anew, and how the answer is checked;
-   * [`validate.go`](../dmz/validate.go): what each parameter may look like;
+5. **[`gateway-dmz/`](../gateway-dmz)**, which decides about every request to a published service, about 1200 lines. It uses Go's standard
+   library, and a driver for PostgreSQL. The beginning of [`main.go`](../gateway-dmz/main.go) says what is in which file:
+   * [`server.go`](../gateway-dmz/server.go): what the gateway asks, and that it is the gateway;
+   * [`authorize.go`](../gateway-dmz/authorize.go): all conditions, one after another. The only "yes" is at its end;
+   * [`decide.go`](../gateway-dmz/decide.go) and [`certificate.go`](../gateway-dmz/certificate.go): whether the settings of a service name
+     this certificate. The panel's own version of these rules is [`internal/gateway.py`](../webapp/app/internal/gateway.py), and both are
+     tested with the [same examples](../gateway-dmz/testdata/decisions.json);
+   * [`store.go`](../gateway-dmz/store.go): all queries. What its role in the database may read is in
+     [`internal/gateway_role.py`](../webapp/app/internal/gateway_role.py);
+   * [`cache.go`](../gateway-dmz/cache.go): for how long answers are remembered.
+6. **[`portal-dmz/`](../portal-dmz)**, through which everything has to go that gets to `webapp`. It uses only Go's standard library:
+   * [`endpoints.go`](../portal-dmz/endpoints.go): the complete list of what is let through, with every parameter;
+   * [`server.go`](../portal-dmz/server.go): how a request is checked, made anew, and how the answer is checked;
+   * [`validate.go`](../portal-dmz/validate.go): what each parameter may look like;
    * `documents.go` (the CRL and the CA's certificates), `files.go` (the portal's pages) and `log.go`.
-6. **What answers behind it**, in `webapp/app/`: [`internal/proxy.py`](../webapp/app/internal/proxy.py) and
+7. **What answers behind it**, in `webapp/app/`: [`internal/proxy.py`](../webapp/app/internal/proxy.py) and
    [`internal/access.py`](../webapp/app/internal/access.py) decide who sent a request and what they may do;
-   [`routers/public_api_redeem.py`](../webapp/app/routers/public_api_redeem.py), [`routers/public_api_proxy.py`](../webapp/app/routers/public_api_proxy.py)
-   and [`routers/gateway.py`](../webapp/app/routers/gateway.py) have the endpoints. `/api/me` is in
-   [`routers/api_session.py`](../webapp/app/routers/api_session.py).
+   [`routers/public_api_redeem.py`](../webapp/app/routers/public_api_redeem.py) and
+   [`routers/public_api_proxy.py`](../webapp/app/routers/public_api_proxy.py) have the endpoints.
 
 ## What to look for
 
@@ -52,14 +63,16 @@ These are the promises. If you find a way around one of them, please [report it]
 
 * Nobody gets an answer over HTTP on port 443 without a certificate of the CA, whatever hostname they ask for (`require_and_verify`, for
   all of them).
-* `gateway` asks TinyPKI about every request, before the service gets it (`forward_auth`). An open WebSocket is the exception: it's
+* `gateway` asks `gateway-dmz` about every request, before the service gets it (`forward_auth`). An open WebSocket is the exception: it's
   checked when it's opened.
-* A client can't tell a service who it is. The headers that say so are removed first, and set from TinyPKI's answer.
-* A client can't tell `dmz` or `webapp` which certificate it has. Only a reverse proxy's token makes them believe the header
+* `gateway-dmz` says yes only if every condition is met, and no if it can't find out. A yes is good for 5 seconds at most.
+* A client can't tell a service who it is. The headers that say so are removed first, and set from the answer of `gateway-dmz`.
+* A client can't tell `gateway-dmz` or `webapp` which certificate it has. Only a reverse proxy's token makes them believe the header
   `X-TinyPKI-Proxy`, and the reverse proxy replaces that header.
-* `dmz` lets nothing through that isn't in `endpoints.go`, and passes no request on as it came.
-* With the DMZ's token, `webapp` answers only what the extranet needs, even if an administrator's certificate comes with the request.
-* Neither the three reverse proxies nor `dmz` have the key of the CA, the database's password, or the panel's token. None of them runs as root or has capabilities, and
+* `portal-dmz` lets nothing through that isn't in `endpoints.go`, and passes no request on as it came.
+* With the token of `portal-dmz`, `webapp` answers only what the portal needs, even if an administrator's certificate comes with the request.
+* Neither the three reverse proxies nor the two programs behind them have the key of the CA or the panel's token. Only `gateway-dmz` can
+  connect to the database, where it can read no secrets, and can only add audit events. None of them runs as root or has capabilities, and
   their file systems are read-only.
 
 `tests/e2e/bundle.py` and `tests/e2e/access.py` try most of these against real containers.

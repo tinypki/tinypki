@@ -10,15 +10,17 @@ Every request is checked, not just the first one:
 
 1. Caddy verifies during the TLS handshake that the certificate is from your CA. Nobody gets further without one, under any
    hostname: this Caddy serves nothing else.
-2. It asks TinyPKI, through the [DMZ](setup-guide.md#the-dmz), whether the certificate is valid and gives access to this service. Revoking it, or changing who can use the
-   service, takes effect with the next request.
+2. It asks [`gateway-dmz`](setup-guide.md#between-the-internet-and-tinypki), a small program of TinyPKI's, whether the certificate is valid and gives
+   access to this service. The answer is remembered for 5 seconds, so revoking a certificate, or changing who can use the service, takes
+   effect within 5 seconds.
 3. Only then does the service get the request.
 
 Who gets in depends on the whole hostname, never on the path. Programs often disagree about what a path like `/public/..;/admin`
 means, and rules for paths have been bypassed that way in many reverse proxies. If a part of an application is for other collaborators,
 publish it under a hostname of its own.
 
-If TinyPKI doesn't answer, or doesn't know the latest revocations, nobody gets in. Whoever isn't named explicitly has no
+If `gateway-dmz` doesn't answer, or TinyPKI doesn't know the latest revocations, nobody gets in. While `webapp` is restarted, for up to 30
+seconds, the services go on working. Whoever isn't named explicitly has no
 access; there is no "everybody with a certificate" by accident.
 
 Only services that speak HTTP can be published, WebSocket included. SSH, RDP and databases can't.
@@ -247,10 +249,9 @@ affected.
   `https://TINYPKI_HOSTNAME:8443/access` first, and to restart the browser after installing it: browsers remember that no
   certificate was chosen.
 * **With a certificate that gives no access**: a page that says who they are and which service it is.
-* **At `https://TINYPKI_HOSTNAME:8443`**: the list of services they can use.
 
-Administrators see on a certificate's page which services it gives access to, and why. The webapp's log has a line for every refused
-request, and for granted access at most one every 5 seconds per person and service. Connections closed because
+Administrators see on a certificate's page which services it gives access to, and why. The log of `gateway-dmz` has a line for every
+decision, granted or refused: at most one every 5 seconds per certificate and service. Connections closed because
 there was no certificate aren't in it.
 
 ## Limits

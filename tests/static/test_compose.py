@@ -15,7 +15,7 @@ BUNDLE, ATTACH = (yaml.safe_load((ROOT / name).read_text()) for name in ("compos
 # only the bundle has a CA and a database of its own
 ONLY_IN_BUNDLE = {
     "services": {"backup", "ca", "db", "restore"},
-    "networks": {"database"},
+    "networks": {"database", "gateway-database"},
     "volumes": {"pgdata", "step"},
 }
 
@@ -31,6 +31,8 @@ DIFFERENT = {
     "services.secrets.command",
     "services.webapp.depends_on", "services.webapp.networks",
     "services.webapp.environment.TINYPKI_ACME_URL",
+    "services.gateway-dmz.networks",
+    *(f"services.gateway-dmz.environment.GATEWAY_DMZ_DATABASE_{name}" for name in ("URL", "PASSWORD_FILE")),
     *(f"{where}.{name}" for where in ("x-tinypki-env", "services.webapp.environment") for name in _ADDRESSES),
 }
 

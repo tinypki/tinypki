@@ -6,23 +6,7 @@ export const pl: Texts = {
     pageNotFound: "Nie ma takiej strony",
     toStartPage: "Przejdź do strony głównej",
 
-    yourServices: "Twoje usługi",
-    needCertificate: "Potrzebujesz certyfikatu",
-    needCertificateHint: "Gdy przeglądarka ma certyfikat, znajdziesz tu usługi, z których możesz korzystać.",
-    certificateRefused: "Nie można użyć Twojego certyfikatu",
-    unavailable: "Strona jest niedostępna",
-    getCertificate: "Odbierz certyfikat",
-    tryAgain: "Spróbuj ponownie",
-    justInstalled: "Certyfikat został właśnie zainstalowany?",
-    justInstalledHint: "Uruchom przeglądarkę ponownie: zamknij wszystkie jej okna i otwórz tę stronę jeszcze raz. Jeśli to nie pomoże, spróbuj "
-        + "w oknie prywatnym (incognito). Przeglądarki pamiętają, że wcześniej nie wybrano certyfikatu.",
-    certificateWorks: "Twój certyfikat działa",
-    signedInAs: (name, services) => (
-        <>Korzystasz z certyfikatu <strong>{name}</strong>. Masz dostęp do {services
-            ? "tych usług:" : "usług, które przyjmują Twój certyfikat."}</>
-    ),
     continue: "Dalej",
-    openPanel: "Otwórz panel TinyPKI",
 
     getYourCertificate: "Odbierz swój certyfikat",
     steps: ["Weryfikacja", "Wniosek", "Hasło", "Pobranie"],
@@ -124,7 +108,6 @@ export const pl: Texts = {
     },
     afterInstall: "Następnie uruchom przeglądarkę ponownie: zamknij wszystkie jej okna. Otwórz stronę i wybierz certyfikat, gdy przeglądarka o niego "
         + "zapyta. Jeśli nie zapyta, spróbuj w oknie prywatnym (incognito).",
-    checkCertificate: "Sprawdź, czy działa",
 
     messages: {
         "Incorrect or expired redeem code.": "Kod jest nieprawidłowy albo stracił ważność.",
@@ -132,11 +115,6 @@ export const pl: Texts = {
         "Too much time has passed. Start over.": "Minęło zbyt dużo czasu. Zacznij od nowa.",
         "Failed to issue certificate due to a runtime error. Please contact administrator.":
             "Z powodu błędu nie udało się wystawić certyfikatu. Skontaktuj się z administratorem.",
-        "The presented client certificate is malformed or doesn't allow client authentication.":
-            "Twój certyfikat jest uszkodzony albo nie służy do logowania.",
-        "The presented client certificate was not issued by this Step CA.": "Twój certyfikat nie został wystawiony przez ten urząd certyfikacji.",
-        "The presented client certificate is revoked.": "Twój certyfikat został unieważniony.",
-        "The presented client certificate is expired or not yet valid.": "Twój certyfikat wygasł albo nie jest jeszcze ważny.",
         "Too many requests. Try again in a minute.": "Zbyt wiele prób. Spróbuj ponownie za minutę.",
         "Too many users are using this page at the moment. Try again in a few seconds.":
             "Z tej strony korzysta teraz zbyt wiele osób. Spróbuj ponownie za kilka sekund.",

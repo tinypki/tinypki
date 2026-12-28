@@ -1,4 +1,4 @@
-# Static file server of the frontend image: the panel. The portal is served by dmz/.
+# Static file server of the frontend image: the panel. The portal is served by portal-dmz/.
 # TLS, client certificates and the API are handled by the reverse proxy in front of it (see compose.yml).
 {
 	admin off

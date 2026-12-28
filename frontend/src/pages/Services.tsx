@@ -178,7 +178,7 @@ export default function Services() {
     ];
 
     return (
-        <Page title="Services" description="Internal websites that collaborators can use from anywhere with their certificate. TinyPKI's reverse proxy checks every request, so revoking a certificate ends the access at once."
+        <Page title="Services" description="Internal websites that collaborators can use from anywhere with their certificate. TinyPKI's reverse proxy checks every request, so revoking a certificate ends the access within seconds."
               actions={
                   <Button type="primary" icon={<PlusOutlined/>} disabled={turnedOff}
                           onClick={() => setEditing({open: true, service: null})}>

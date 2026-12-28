@@ -112,6 +112,18 @@ class Certificate(SQLModel, table=True):
     )
 
 
+class IndexFreshness(SQLModel, table=True):
+    """
+    Until when the index can be relied on: moved forward by every successful cycle of the indexer. For gateway-dmz, which reads the
+    index too and lets nobody in once this time has passed, because recent revocations may be missing.
+    """
+    __tablename__ = "indexfreshness"
+
+    # there is only one row
+    id: int = Field(primary_key=True, default=1)
+    fresh_until: datetime = Field()
+
+
 class IndexErrorEntry(SQLModel, table=True):
     """Rows from the Step CA database that could not be indexed."""
     __tablename__ = "index_error"

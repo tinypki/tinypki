@@ -20,16 +20,14 @@ const (
 // it forget what happened before. So only so many lines are written in a minute; the others are counted, and one line says how
 // many there were. As in the webapp (internal/log_budget.py), but errors count too: clients can cause them by hanging up.
 type requestLog struct {
-	of string // each has its own limit, so that a flood of requests to the portal doesn't hide what is wrong with the gateway
-
 	mu               sync.Mutex
 	since            time.Time
 	clients          map[string]int
 	written, skipped int
 }
 
-func newRequestLog(of string) *requestLog {
-	return &requestLog{of: of, since: time.Now(), clients: map[string]int{}}
+func newRequestLog() *requestLog {
+	return &requestLog{since: time.Now(), clients: map[string]int{}}
 }
 
 func (l *requestLog) write(r *http.Request, level slog.Level, message string, args ...any) {
@@ -74,7 +72,7 @@ func (l *requestLog) startMinute(now time.Time) {
 				most, lines = client, n
 			}
 		}
-		slog.Warn("Not everything was logged", "of", l.of, "skipped", l.skipped, "most_from", most, "lines", lines)
+		slog.Warn("Not everything was logged", "skipped", l.skipped, "most_from", most, "lines", lines)
 	}
 	l.since, l.written, l.skipped = now, 0, 0
 	clear(l.clients)

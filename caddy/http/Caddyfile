@@ -31,7 +31,7 @@ http:// {
 		path /public/api/crl
 	}
 	handle @crl {
-		reverse_proxy dmz:8080 {
+		reverse_proxy portal-dmz:8080 {
 			header_up -X-TinyPKI-Proxy
 		}
 	}

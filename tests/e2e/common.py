@@ -189,7 +189,7 @@ class TinyPKI(Http):
 
     def site(self, path: str) -> Http:
         """The extranet as an object of its own: this one would send the request on to the panel again."""
-        for_panel = path.startswith(("/api/", "/public/docs", "/openapi.json")) and path != "/api/me"
+        for_panel = path.startswith(("/api/", "/public/docs", "/openapi.json"))
         return self.panel if for_panel else Http(self.base, self.cafile)
 
     def request(self, method: str, path: str, **kw):
@@ -299,11 +299,11 @@ def check_server_key(port: int, host: str) -> None:
     check("P-384" in text, f"key of Caddy's certificate: {text}")
 
 
-# As many requests at once as the DMZ sends for the portal, from many addresses or from the given one: 18 look for a session that doesn't exist, 4 try
+# As many requests at once as portal-dmz sends, from many addresses or from the given one: 18 look for a session that doesn't exist, 4 try
 # codes, and 10 send tokens that aren't any. Runs in the webapp's container; prints how many got which status.
 FLOOD = """
 import collections, http.client, json, multiprocessing, random, sys, time
-from app.config import DMZ_AUTH_TOKEN
+from app.config import PORTAL_DMZ_AUTH_TOKEN
 
 POSTS = {"init": {"redeem_code": "AAAA-AAAA-AAAA-AAAA-AAAA"}, "server-side": {"token": "aaaa.bbbb.cccc.dddd.eeee"}}
 
@@ -311,7 +311,7 @@ def flood(path, until, results):
     counts = collections.Counter()
     while time.time() < until:
         connection = http.client.HTTPConnection("127.0.0.1", 8080, timeout=40)
-        headers = {"X-TinyPKI-Proxy": DMZ_AUTH_TOKEN, "X-Forwarded-For": sys.argv[2] if len(sys.argv) > 2 else "10." + ".".join(str(random.randrange(256)) for _ in range(3)),
+        headers = {"X-TinyPKI-Proxy": PORTAL_DMZ_AUTH_TOKEN, "X-Forwarded-For": sys.argv[2] if len(sys.argv) > 2 else "10." + ".".join(str(random.randrange(256)) for _ in range(3)),
                    "Cookie": "__Host-tinypki-enrollment=" + "x" * 43, "Content-Type": "application/json"}
         try:
             if path in POSTS:

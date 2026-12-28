@@ -12,6 +12,7 @@ Nothing is installed into Step CA's database: only SELECT on the three tables is
 """
 import asyncio
 import json
+import math
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -25,19 +26,21 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509 import KeyUsage, ExtendedKeyUsage
-from sqlalchemy import Connection, Engine, delete, null, select, text, update
+from sqlalchemy import Connection, Engine, Interval, bindparam, delete, null, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from .config import LOG_NAME_INDEXER, TINYPKI_INDEX_INTERVAL, TINYPKI_INDEX_RECONCILE_INTERVAL
-from .dbmodels.index import Certificate, Revocation, IndexErrorEntry
+from .dbmodels.index import Certificate, IndexErrorEntry, IndexFreshness, Revocation
 from .internal.san_utils import unmap_sans
 from .internal.util import utc_now
 
 logger = structlog.stdlib.get_logger(LOG_NAME_INDEXER)
 
 BATCH_SIZE = 500
+# how often it's written down that the index is up to date, at most
+FRESHNESS_SECONDS = 5
 
 
 class RowError(Exception):
@@ -326,6 +329,8 @@ class StepCAIndexer:
         self._known: dict[str, set[str]] = {t: set() for t in SOURCE_TABLES}
         self._failed: dict[str, set[str]] = {t: set() for t in SOURCE_TABLES}
 
+        self._confirmed_at = -math.inf
+
         self.status = IndexStatus()
         # changes whenever the index does
         self.generation = 0
@@ -341,6 +346,9 @@ class StepCAIndexer:
         with self._lock:
             try:
                 indexed = self._sync(full=full)
+
+                if self.status.state != "waiting_for_stepca":
+                    self._confirm()
             except Exception as e:
                 self.status.state = "error"
                 self.status.last_error = f"{e.__class__.__name__}: {e}"
@@ -403,7 +411,26 @@ class StepCAIndexer:
     def is_stale(self) -> bool:
         """Whether the last successful cycle is too long ago (or there was none yet) to rely on the index."""
         last = self.status.last_success_at
-        return last is None or datetime.now(timezone.utc) - last > timedelta(seconds=max(30.0, self.interval * 10))
+        return last is None or datetime.now(timezone.utc) - last > self._stale_after
+
+    @property
+    def _stale_after(self) -> timedelta:
+        return timedelta(seconds=max(30.0, self.interval * 10))
+
+    def _confirm(self) -> None:
+        """Tell gateway-dmz how long it can rely on the index, by the database's clock."""
+        if time.monotonic() - self._confirmed_at < FRESHNESS_SECONDS:
+            return
+
+        started_at = time.monotonic()
+        stmt = pg_insert(IndexFreshness).values(id=1, fresh_until=text("timezone('UTC', now()) + :stale_after").bindparams(
+            bindparam("stale_after", self._stale_after, Interval)))
+
+        with Session(self._engine) as session:
+            session.execute(stmt.on_conflict_do_update(index_elements=["id"], set_={"fresh_until": stmt.excluded.fresh_until}))
+            session.commit()
+
+        self._confirmed_at = started_at
 
     def status_view(self) -> dict:
         st = self.status

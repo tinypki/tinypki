@@ -69,10 +69,12 @@ jobs:
           - image: tinypki-frontend
             context: frontend
           # the portal's pages are built with the panel's
-          - image: tinypki-dmz
+          - image: tinypki-portal-dmz
             context: frontend
-            target: dmz
-            build-contexts: dmz-source=dmz
+            target: portal-dmz
+            build-contexts: portal-dmz-source=portal-dmz
+          - image: tinypki-gateway-dmz
+            context: gateway-dmz
           # the reverse proxies
           - image: tinypki-caddy-admin
             context: caddy

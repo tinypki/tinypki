@@ -94,8 +94,8 @@
 		request_header -Front-End-Https
 		{# CGI programs would take it for the setting HTTP_PROXY ("httpoxy") #}
 		request_header -Proxy
-		forward_auth dmz:8080 {
-			uri {{ gateway_path }}?hostname={{ hostname }}
+		forward_auth gateway-dmz:8080 {
+			uri /authorize?hostname={{ hostname }}
 			header_up X-TinyPKI-Proxy "{$PROXY_AUTH_TOKEN} {tls_client_certificate_der_base64}"
 			header_up -Connection
 			header_up -Upgrade

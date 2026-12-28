@@ -157,6 +157,20 @@ def cmd_proxy_token(args) -> int:
     return 0
 
 
+def cmd_grant_gateway(_args) -> int:
+    _setup_logging()
+    from .dependencies import engine
+    from .internal.gateway_role import ROLE, grant_gateway
+
+    if grant_gateway(engine):
+        print(f"The database role '{ROLE}' can read what gateway-dmz needs.")
+    else:
+        # everything else works without it
+        print(f"WARNING: there is no database role '{ROLE}', so nobody can use the services behind the gateway.", file=sys.stderr)
+
+    return 0
+
+
 def cmd_doctor(args) -> int:
     _setup_logging()
     import logging
@@ -260,6 +274,9 @@ def main(argv=None) -> int:
                    help="Also make this directory writable for the webapp's user (the volume shared with the proxy)")
     p.set_defaults(func=cmd_gen_secrets)
 
+    p = sub.add_parser("grant-gateway", help="Let gateway-dmz's database role read what it needs, and nothing else; done on every start")
+    p.set_defaults(func=cmd_grant_gateway)
+
     p = sub.add_parser("doctor", help="Check the configuration and connections, and say what to fix")
     p.add_argument("--deep", action="store_true",
                    help="Also authenticate to Step CA's admin API as TinyPKI (issues a short-lived certificate)")
@@ -270,7 +287,7 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_audit)
 
     p = sub.add_parser("proxy-token", help="Print the token that the reverse proxies send in the header X-TinyPKI-Proxy, for tests")
-    p.add_argument("--extranet", action="store_true", help="The token for the portal, which the DMZ expects, instead of the panel's")
+    p.add_argument("--extranet", action="store_true", help="The token for the portal, which portal-dmz expects, instead of the panel's")
     p.set_defaults(func=cmd_proxy_token)
 
     p = sub.add_parser("admin-link", help="Create an administrator invitation (e.g. to regain access)")

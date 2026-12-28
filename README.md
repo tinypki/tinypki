@@ -9,7 +9,7 @@ the website in their browser.
 
 Collaborators get their client certificates entirely in a web application, with an invitation that you create for them, or by signing
 in at GitHub, Google or your own identity provider (OpenID Connect or OAuth 2.0). You decide who can use which service, and revoking a
-certificate ends the access with the next request. The certificates come from [Step CA](https://smallstep.com/docs/step-ca/), either
+certificate ends the access within seconds. The certificates come from [Step CA](https://smallstep.com/docs/step-ca/), either
 the bundled one or one that you already have.
 
 <img width="1600" height="1000" alt="The certificates page of the TinyPKI panel" src="docs/img/certificates.png" />
@@ -27,11 +27,11 @@ the bundled one or one that you already have.
 * Self-service - collaborators who sign in with such a provider, and meet the conditions you set, get certificates without an
   invitation;
 * Administrators and operators - sign in with client certificates issued through TinyPKI; operators only invite collaborators and
-  revoke certificates; revocation takes effect immediately;
+  revoke certificates; revocation takes effect within seconds;
 * Step CA configuration - manage JWK and ACME provisioners, webhooks, the name policy and Step CA's administrators;
 * ACME - servers obtain and renew certificates automatically, once you create an ACME provisioner;
 * Panel and extranet - the panel has an address of its own that stays in your network or VPN; the Internet only sees where
-  collaborators redeem invitations, behind a small program that checks every request, and the services you publish;
+  collaborators redeem invitations, behind small programs that check every request, and the services you publish;
 * Services - publish internal websites on the extranet, for chosen collaborators and groups only: access is decided by their
   certificate, checked with every request;
 * Bootstrap - TinyPKI sets up its own provisioner and Step CA admin and prints a setup link for the first administrator;

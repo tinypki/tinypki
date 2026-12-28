@@ -29,28 +29,21 @@ const (
 	maxQuery       = 16 << 10
 	timeout        = time.Minute
 
-	noContent  = "default-src 'none'; frame-ancestors 'none'"
-	refusalCSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+	noContent = "default-src 'none'; frame-ancestors 'none'"
 )
 
 type config struct {
-	webappURL, adminURL                    string
-	webappToken, portalToken, gatewayToken string
+	webappURL, adminURL      string
+	webappToken, portalToken string
 }
 
 type server struct {
 	config
-	portal, gateway *part
-	files           *files
-	documents       map[string]*document // by path
-}
-
-// What one of the reverse proxies can use. Connections and the log are apart, so that a flood of requests to the portal leaves
-// some for the services.
-type part struct {
 	endpoints map[string]map[string]endpoint // path, method
 	client    *http.Client
 	log       *requestLog
+	files     *files
+	documents map[string]*document // by path
 }
 
 func newClient(connections int) *http.Client {
@@ -69,32 +62,24 @@ func newClient(connections int) *http.Client {
 }
 
 func newServer(c config) (*server, error) {
-	if c.portalToken == c.gatewayToken || c.portalToken == c.webappToken || c.gatewayToken == c.webappToken {
-		return nil, errors.New("the three tokens must be different")
+	if c.portalToken == c.webappToken {
+		return nil, errors.New("the two tokens must be different")
 	}
 	files, err := loadFiles()
 	if err != nil {
 		return nil, err
 	}
-	index := func(endpoints []endpoint) map[string]map[string]endpoint {
-		out := map[string]map[string]endpoint{}
-		for _, e := range endpoints {
-			if out[e.path] == nil {
-				out[e.path] = map[string]endpoint{}
-			}
-			out[e.path][e.method] = e
-		}
-		return out
-	}
-	documents := map[string]*document{}
+	index, documents := map[string]map[string]endpoint{}, map[string]*document{}
 	for _, e := range portalEndpoints {
+		if index[e.path] == nil {
+			index[e.path] = map[string]endpoint{}
+		}
+		index[e.path][e.method] = e
 		if e.answer == answersCRL || e.answer == answersPEM {
 			documents[e.path] = &document{turn: make(chan struct{}, 1)}
 		}
 	}
-	return &server{config: c, files: files, documents: documents,
-		portal:  &part{index(portalEndpoints), newClient(32), newRequestLog("portal")},
-		gateway: &part{index(gatewayEndpoints), newClient(64), newRequestLog("gateway")}}, nil
+	return &server{config: c, endpoints: index, client: newClient(32), log: newRequestLog(), files: files, documents: documents}, nil
 }
 
 func sameToken(a, b string) bool {
@@ -112,112 +97,58 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// answers only that this program runs
 	if r.URL.Path == "/healthz" {
-		s.portal.log.report(time.Now())
-		s.gateway.log.report(time.Now())
+		s.log.report(time.Now())
 		_, _ = io.WriteString(w, "ok")
 		return
 	}
 
-	// one header with both, so that a certificate is never read from one that the reverse proxy passed on from a client
 	headers := r.Header.Values(proxyHeader)
 	if len(headers) == 0 && r.Method == http.MethodGet && r.URL.Path == crlPath && r.URL.RawPath == "" {
 		// the CRL is public and signed, so caddy-http, which passes it on over plain HTTP, needs no token
-		s.pass(w, r, s.portal, s.portal.endpoints[crlPath][http.MethodGet], "")
+		s.pass(w, r, s.endpoints[crlPath][http.MethodGet])
 		return
 	}
-	if len(headers) != 1 {
-		s.portal.refuse(w, r, refusal{status: 401, code: "PROXY_AUTH_INVALID", message: "This request didn't come through the reverse proxy."})
+	if len(headers) != 1 || !sameToken(strings.TrimSpace(headers[0]), s.portalToken) {
+		s.refuse(w, r, refusal{status: 401, code: "PROXY_AUTH_INVALID", message: "This request didn't come through the reverse proxy."})
 		return
 	}
-	token, certificate, _ := strings.Cut(strings.TrimSpace(headers[0]), " ")
-	isPortal, isGateway := sameToken(token, s.portalToken), sameToken(token, s.gatewayToken)
-
-	switch {
-	case isPortal:
-		s.serve(w, r, s.portal, certificate)
-	case isGateway:
-		s.serve(w, r, s.gateway, certificate)
-	default:
-		s.portal.refuse(w, r, refusal{status: 401, code: "PROXY_AUTH_INVALID", message: "This request didn't come through the reverse proxy."})
-	}
+	s.serve(w, r)
 }
 
-func (s *server) serve(w http.ResponseWriter, r *http.Request, p *part, certificate string) {
+func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 	// compared as it was sent: a path that could be read in more than one way matches nothing
 	path := r.URL.Path
 	if r.URL.RawPath != "" {
 		path = ""
 	}
-	methods, found := p.endpoints[path]
+	methods, found := s.endpoints[path]
 	if !found {
-		if p == s.portal && s.files.serve(w, r, path) {
+		if s.files.serve(w, r, path) {
 			return
 		}
-		p.refuse(w, r, refusal{status: 404, code: "NOT_FOUND", message: "There is nothing here."})
+		s.refuse(w, r, refusal{status: 404, code: "NOT_FOUND", message: "There is nothing here."})
 		return
 	}
 	e, found := methods[r.Method]
 	if !found {
-		p.refuse(w, r, refusal{status: 405, code: "METHOD_NOT_ALLOWED", message: "This method can't be used here."})
+		s.refuse(w, r, refusal{status: 405, code: "METHOD_NOT_ALLOWED", message: "This method can't be used here."})
 		return
 	}
-	s.pass(w, r, p, e, certificate)
-}
-
-// --- the gateway ---
-
-// Letters and digits only, in lower case: programs behind the gateway may read "Remote_User" or "Remote.User" as Remote-User.
-func plainName(name string) string {
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r >= 'a' && r <= 'z' || r >= '0' && r <= '9':
-			return r
-		case r >= 'A' && r <= 'Z':
-			return r + 'a' - 'A'
-		}
-		return -1
-	}, name)
-}
-
-// The gateway asks about a request with that request's own headers. It has already removed what only it may tell a service,
-// and chosen the service by the hostname. If an error in the gateway ever lets something through, it's noticed here.
-func checkForwarded(r *http.Request) *refusal {
-	for name := range r.Header {
-		plain := plainName(name)
-		reserved := plain == plainName(proxyHeader) && name != http.CanonicalHeaderKey(proxyHeader)
-		for _, identity := range identityHeaders {
-			reserved = reserved || plain == plainName(identity)
-		}
-		if reserved {
-			return &refusal{status: http.StatusBadRequest, code: "INVALID_REQUEST", message: "The request has a header that only the reverse proxy may set."}
-		}
-	}
-	hosts, asked := r.Header.Values("X-Forwarded-Host"), r.URL.Query()["hostname"]
-	if len(hosts) != 1 || len(asked) != 1 || asked[0] == "" || hostnameOf(hosts[0]) != asked[0] {
-		return &refusal{status: http.StatusMisdirectedRequest, code: "INVALID_REQUEST", message: "The request is for another hostname."}
-	}
-	return nil
-}
-
-func hostnameOf(host string) string {
-	if name, _, err := net.SplitHostPort(host); err == nil {
-		host = name
-	}
-	return strings.ToLower(strings.TrimSuffix(host, "."))
+	s.pass(w, r, e)
 }
 
 // --- the request ---
 
-func (s *server) pass(w http.ResponseWriter, r *http.Request, p *part, e endpoint, certificate string) {
+func (s *server) pass(w http.ResponseWriter, r *http.Request, e endpoint) {
 	refuse := func(reason refusal) {
 		if e.otherwise != "" {
-			p.log.write(r, slog.LevelWarn, "Request refused", "path", r.URL.Path, "reason", reason.message)
+			s.log.write(r, slog.LevelWarn, "Request refused", "path", r.URL.Path, "reason", reason.message)
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Location", e.otherwise)
 			w.WriteHeader(http.StatusSeeOther)
 			return
 		}
-		p.refuse(w, r, reason)
+		s.refuse(w, r, reason)
 	}
 	// Whoever signs in opens these addresses in the browser, and would see the JSON of an error
 	isPage := e.answer == answersRedirect && strings.Contains(r.Header.Get("Accept"), "text/html")
@@ -239,12 +170,6 @@ func (s *server) pass(w http.ResponseWriter, r *http.Request, p *part, e endpoin
 		refuse(*reason)
 		return
 	}
-	if e.answer == answersAuthorization {
-		if reason := checkForwarded(r); reason != nil {
-			refuse(*reason)
-			return
-		}
-	}
 	body, reason := readBody(w, r, e.body)
 	if reason != nil {
 		refuse(*reason)
@@ -264,15 +189,12 @@ func (s *server) pass(w http.ResponseWriter, r *http.Request, p *part, e endpoin
 	}
 	out, err := http.NewRequestWithContext(ctx, e.method, target, content)
 	if err != nil {
-		p.log.write(r, slog.LevelError, "Unable to make a request", "path", e.path, "error", err.Error())
+		s.log.write(r, slog.LevelError, "Unable to make a request", "path", e.path, "error", err.Error())
 		refuse(unavailable)
 		return
 	}
-	out.Header.Set("User-Agent", "tinypki-dmz")
+	out.Header.Set("User-Agent", "tinypki-portal-dmz")
 	out.Header.Set("Accept", "application/json")
-	if e.answer == answersAuthorization && strings.Contains(r.Header.Get("Accept"), "text/html") {
-		out.Header.Set("Accept", "text/html")
-	}
 	if body != nil {
 		out.Header.Set("Content-Type", "application/json")
 	}
@@ -280,18 +202,7 @@ func (s *server) pass(w http.ResponseWriter, r *http.Request, p *part, e endpoin
 		out.Header.Set("X-Forwarded-For", address)
 	}
 
-	credentials := s.webappToken
-	if e.certificate {
-		der, err := checkCertificate(certificate)
-		if err != nil {
-			refuse(refusal{status: 401, code: "CLIENT_CERT_INVALID", message: err.Error()})
-			return
-		}
-		if der != "" {
-			credentials += " " + der
-		}
-	}
-	out.Header.Set(proxyHeader, credentials)
+	out.Header.Set(proxyHeader, s.webappToken)
 
 	if e.session {
 		// a cookie that can't be one of ours counts as none
@@ -304,12 +215,12 @@ func (s *server) pass(w http.ResponseWriter, r *http.Request, p *part, e endpoin
 
 	var res *http.Response
 	if d := s.documents[e.path]; d != nil {
-		res, err = d.get(p.client, out)
+		res, err = d.get(s.client, out)
 	} else {
-		res, err = p.client.Do(out)
+		res, err = s.client.Do(out)
 	}
 	if err != nil {
-		p.log.write(r, slog.LevelError, "The webapp doesn't answer", "path", e.path, "error", err.Error())
+		s.log.write(r, slog.LevelError, "The webapp doesn't answer", "path", e.path, "error", err.Error())
 		fail(unavailable)
 		return
 	}
@@ -321,7 +232,7 @@ func (s *server) pass(w http.ResponseWriter, r *http.Request, p *part, e endpoin
 	}
 
 	if err := s.answer(w, e, res); err != nil {
-		p.log.write(r, slog.LevelError, "Unexpected answer of the webapp", "path", e.path, "status", res.StatusCode, "error", err.Error())
+		s.log.write(r, slog.LevelError, "Unexpected answer of the webapp", "path", e.path, "status", res.StatusCode, "error", err.Error())
 		for _, name := range []string{"Set-Cookie", "Location", "Content-Type", "Cache-Control", "Retry-After", "X-Time-Generated"} {
 			w.Header().Del(name)
 		}
@@ -428,9 +339,6 @@ var (
 	timestamp = regexp.MustCompile(`\A[0-9T:.+Z-]{1,40}\z`)
 )
 
-// What a service is told about whoever uses it.
-var identityHeaders = []string{"Remote-User", "Remote-Name", "Remote-Email", "Remote-Groups"}
-
 func (s *server) answer(w http.ResponseWriter, e endpoint, res *http.Response) error {
 	h := w.Header()
 
@@ -446,10 +354,6 @@ func (s *server) answer(w http.ResponseWriter, e endpoint, res *http.Response) e
 	}
 
 	if res.StatusCode >= 400 {
-		if e.answer == answersAuthorization && isType(res, "text/html") {
-			h.Set("Content-Security-Policy", refusalCSP)
-			return copyChecked(w, res, "text/html; charset=utf-8", nil)
-		}
 		return copyChecked(w, res, "application/json", json.Valid)
 	}
 
@@ -474,17 +378,6 @@ func (s *server) answer(w http.ResponseWriter, e endpoint, res *http.Response) e
 			return fmt.Errorf("Location: %w", err)
 		}
 		h.Set("Location", location)
-		w.WriteHeader(expected)
-		return nil
-	case answersAuthorization:
-		for _, name := range identityHeaders {
-			if value := res.Header.Get(name); value != "" {
-				if len(value) > 8<<10 || strings.ContainsFunc(value, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
-					return fmt.Errorf("%s: incorrect value", name)
-				}
-				h.Set(name, value)
-			}
-		}
 		w.WriteHeader(expected)
 		return nil
 	case answersCRL, answersPEM:
@@ -544,8 +437,8 @@ func setSession(h http.Header, res *http.Response) error {
 }
 
 // In the format of the webapp's own errors, which the portal shows.
-func (p *part) refuse(w http.ResponseWriter, r *http.Request, reason refusal) {
-	p.log.write(r, slog.LevelWarn, "Request refused", "method", r.Method, "path", truncate(r.URL.Path), "status", reason.status,
+func (s *server) refuse(w http.ResponseWriter, r *http.Request, reason refusal) {
+	s.log.write(r, slog.LevelWarn, "Request refused", "method", r.Method, "path", truncate(r.URL.Path), "status", reason.status,
 		"reason", truncate(reason.message))
 	content := map[string]any{"error": map[string]string{"code": reason.code, "message": reason.message}}
 	w.Header().Set("Cache-Control", "no-store")

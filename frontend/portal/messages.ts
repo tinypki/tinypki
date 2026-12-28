@@ -10,10 +10,6 @@ export const MESSAGES = [
     "Invalid token.",
     "Too much time has passed. Start over.",
     "Failed to issue certificate due to a runtime error. Please contact administrator.",
-    "The presented client certificate is malformed or doesn't allow client authentication.",
-    "The presented client certificate was not issued by this Step CA.",
-    "The presented client certificate is revoked.",
-    "The presented client certificate is expired or not yet valid.",
     "Too many requests. Try again in a minute.",
     "Too many users are using this page at the moment. Try again in a few seconds.",
     "This feature is turned off in this installation of TinyPKI.",
@@ -36,7 +32,7 @@ export const MESSAGES = [
     "Too many wrong codes were entered for this address or number today. Try again tomorrow or contact the administrator.",
     // webapp/app/internal/self_service.py
     "Your account's data can't be used in a certificate",
-    // dmz/server.go
+    // portal-dmz/server.go
     "TinyPKI doesn't answer at the moment. Try again later.",
     // src/api/client.ts
     "The server responded with HTTP",

@@ -64,7 +64,7 @@ services:
   gateway:
     environment:
       SSL_CERT_FILE: /run/tinypki/gateway/root.pem
-    networks: [edge, extranet, default]
+    networks: [edge, gateway-dmz, default]
 """
 
 
@@ -137,7 +137,7 @@ class Access(Scenario):
             "TINYPKI_ADMIN_HOSTNAME": ACCESS_ADMIN_HOST, "TINYPKI_ADMIN_PORT": str(ACCESS_ADMIN_PORT),
             "TINYPKI_SERVICES_PORT": str(ACCESS_SERVICES_PORT), "TINYPKI_SERVICES_HSTS": "True", "TINYPKI_IPV6": "true",
             "TINYPKI_PUBLIC_ACME": "https://ca:9000/acme/public/directory", "TINYPKI_PUBLIC_ACME_EMAIL": "pki@e2e.test",
-            "TINYPKI_LANDING_URL": "https://intranet.e2e.test", "TINYPKI_ENABLE_OIDC": "true", "TINYPKI_ENABLE_OAUTH": "true",
+            "TINYPKI_ENABLE_OIDC": "true", "TINYPKI_ENABLE_OAUTH": "true",
             "TINYPKI_SMTP_HOST": MOCK_HOST, "TINYPKI_SMTP_USERNAME": "mailer", "TINYPKI_SMTP_PASSWORD": "e2e-smtp",
             "TINYPKI_SMTP_FROM": "pki@e2e.test", "TINYPKI_TWILIO_ACCOUNT_SID": "AC" + "0" * 32,
             "TINYPKI_TWILIO_AUTH_TOKEN": "e2e-twilio-token", "TINYPKI_TWILIO_FROM": "+15005550006"}, override=_OVERRIDE)
@@ -145,7 +145,7 @@ class Access(Scenario):
 
     def show_logs(self) -> None:
         log(run(["docker", "logs", MOCK], check_rc=False).stderr[-2000:])
-        for name in ("gateway", "caddy-portal", "caddy-http", "dmz"):
+        for name in ("gateway", "caddy-portal", "caddy-http", "portal-dmz", "gateway-dmz"):
             log(self.dc.logs(name)[-1500:])
         log(self.dc.logs("webapp")[-5000:])
 
@@ -330,7 +330,7 @@ class Access(Scenario):
         self.ann_cert = browser.collect(self.workdir, "ann1", "/CN=ann", "email:ann@e2e.test", blueprint="members")
         # the certificate is valid, but isn't for the panel
         me = self.https.json("GET", "/api/me", cert=self.ann_cert)
-        check((me["identity"], me["role"], me["landing_url"]) == ("ann@e2e.test", None, "https://intranet.e2e.test"), f"{me}")
+        check((me["identity"], me["role"], me["version"]) == ("ann@e2e.test", None, None), f"{me}")
         check(self.https.request("GET", "/api/x509/certs", cert=self.ann_cert)[0] in (401, 403), "not for the panel")
 
         browser.collect(self.workdir, "ann2", "/CN=ann", "email:ann@e2e.test", blueprint="members")
@@ -525,9 +525,25 @@ asyncio.run(main())
     def allow(self, **settings) -> None:
         """Changes who can use the first service."""
         self.admin("PUT", "services/Grafana%20%2F%20main", **{**self.plain, **settings})
+        self.forget_answers()
+
+    @staticmethod
+    def forget_answers() -> None:
+        """Afterwards, gateway-dmz decides again: it remembers its answers for 5 seconds."""
+        time.sleep(5.1)
 
     def status_of(self, cert: Certificate, http: Http | None = None) -> int:
         return (http or self.service).request("GET", "/", cert=cert)[0]
+
+    def access_of(self, *certs: Certificate) -> list[int]:
+        """What the gateway answers at the first service. The panel has to show the same: both have the rules, in Go and in Python."""
+        statuses = [self.status_of(c) for c in certs]
+
+        for cert, status in zip(certs, statuses):
+            shown = {s["service"]: s["allowed"] for s in self.admin("GET", f"x509/certs/{serial_of(cert[0])}/services")["services"]}
+            check(shown["Grafana / main"] is (status == 200), f"{cert[0]}: {status}, and in the panel: {shown}")
+
+        return statuses
 
     @step("services behind the reverse proxy: settings")
     def service_settings(self) -> None:
@@ -535,7 +551,8 @@ asyncio.run(main())
         self.plain = {"hostname": SERVICE_HOST, "upstream": "http://echo_service:8000", "send_identity": True}
         for wrong in ({"hostname": ACCESS_HOST}, {"hostname": ACCESS_ADMIN_HOST}, {"upstream": f"https://{ACCESS_ADMIN_HOST}"},
                       {"upstream": "http://caddy-admin:443"}, {"hostname": "*.e2e.test"}, {"hostname": "grafana"}, {"hostname": "10.0.0.1"},
-                      {"hostname": "a.test {\n}"}, {"hostname": "a.test/x"}, {"upstream": "http://webapp:8080"}, {"upstream": "http://dmz:8080"}, {"upstream": "https://caddy-portal"},
+                      {"hostname": "a.test {\n}"}, {"hostname": "a.test/x"}, {"upstream": "http://webapp:8080"},
+                      {"upstream": "http://portal-dmz:8080"}, {"upstream": "http://gateway-dmz:8080"}, {"upstream": "https://caddy-portal"},
                       {"upstream": "https://ca:9000"}, {"upstream": "http://localhost:2019"}, {"upstream": "http://127.0.0.1:80"},
                       {"upstream": "http://127.1"}, {"upstream": "http://0x7f000001"}, {"upstream": "http://[::1]:80"},
                       {"upstream": "http://[::ffff:127.0.0.1]"}, {"upstream": "http://0.0.0.0"}, {"upstream": "http://169.254.169.254"},
@@ -611,19 +628,19 @@ asyncio.run(main())
             check(status in (None, 421), f"{base}, Host: {host}: {status}")
         # the portal's address doesn't know the services
         status, content, _ = Http(self.https.base, self.https.cafile).request("GET", "/", cert=self.janusz, headers={"Host": SERVICE_HOST})
-        check(status == 421, f"a service at the portal: {status} {content[:200]!r}")
+        check(content == b"", f"a service at the portal: {status} {content[:200]!r}")
         status, content, _ = self.service.request("GET", "/", cert=self.grazyna, headers=page)
         check(status == 403 and b"Hello <strong>grazyna@staff.test</strong>" in content and b"Grafana / main" in content, f"{content}")
-        check([self.status_of(c) for c in (self.janusz, self.adm, self.ann_cert, self.zoe_cert, self.partner)] == [200, 403, 403, 403, 403], "by name")
+        check(self.access_of(self.janusz, self.adm, self.ann_cert, self.zoe_cert, self.partner) == [200, 403, 403, 403, 403], "by name")
 
         # a Common Name gives access to nothing, whatever it looks like: usernames and full names are often their owner's choice
         check(self.admin("GET", f"x509/certs/{serial_of(self.mallory[0])}")["subject_name"] == "CN=boss@staff.test", "mallory's name")
         self.allow(collaborators=["grażyna", "boss@staff.test"])
-        check([self.status_of(c) for c in (self.grazyna, self.mallory)] == [403, 403], "a collaborator's Common Name")
+        check(self.access_of(self.grazyna, self.mallory) == [403, 403], "a collaborator's Common Name")
         out = self.dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", check_rc=False).stdout
         check("Name 'grażyna'" in out and "Name '*@staff.test'" in out, out)
         self.allow(groups=["address"])
-        check([self.status_of(c) for c in (self.janusz, self.grazyna, self.mallory)] == [200, 200, 403], "a group's e-mail domain")
+        check(self.access_of(self.janusz, self.grazyna, self.mallory) == [200, 200, 403], "a group's e-mail domain")
         self.allow(groups=["github"])
         got = self.service.json("GET", "/", cert=self.mallory)["headers"]
         check((got["remote-user"], got["remote-email"], got["remote-name"])
@@ -631,12 +648,13 @@ asyncio.run(main())
         self.admin("POST", "x509/revoke", serial_no=serial_of(self.mallory[0]), reason="superseded")
 
         self.allow(groups=["staff", "github"])
+        check(self.status_of(self.mallory) == 401, "revoked")
         self.admin("DELETE", "access-groups/address", 204)
-        check([self.status_of(c) for c in (self.janusz, self.grazyna, self.adm, self.ann_cert, self.zoe_cert, self.partner)] == [200, 200, 403, 200, 403, 403], "groups")
+        check(self.access_of(self.janusz, self.grazyna, self.adm, self.ann_cert, self.zoe_cert, self.partner) == [200, 200, 403, 200, 403, 403], "groups")
         self.allow(groups=["sales", "not-both"], collaborators=["partner@staff.test"])
-        check([self.status_of(c) for c in (self.janusz, self.partner)] == [403, 403], "a provisioner that isn't trusted, whatever the name")
+        check(self.access_of(self.janusz, self.partner) == [403, 403], "a provisioner that isn't trusted, whatever the name")
         self.allow(groups=["sales", "not-both"], provisioners=["partners"])
-        check([self.status_of(c) for c in (self.janusz, self.partner)] == [403, 200], "O and OU, from a trusted provisioner")
+        check(self.access_of(self.janusz, self.partner) == [403, 200], "O and OU, from a trusted provisioner")
         self.allow()
         check(self.status_of(self.janusz) == 403, "nobody")
 
@@ -648,7 +666,6 @@ asyncio.run(main())
             times = []
             while not flood.done():
                 started_at = time.monotonic()
-                # janusz's access is remembered for a few seconds, a refusal never is
                 for cert, expected in ((self.janusz, 200), (self.ann_cert, 403)):
                     check(self.status_of(cert) == expected, "a service during the flood")
                 times.append(time.monotonic() - started_at)
@@ -799,7 +816,7 @@ asyncio.run(main())
         # one service's connection isn't good for another one's hostname, whoever it belongs to
         check(self.tls_service.request("GET", "/", cert=self.janusz, headers={"Host": SERVICE_HOST})[0] == 421, "Host of another service")
         check_gateway(self.dc)
-        # other spellings are removed by the reverse proxy; the DMZ would refuse them (its own tests)
+        # other spellings are removed by the reverse proxy; gateway-dmz would refuse them (its own tests)
         for name in ("Remote.User", "remote.groups", "REMOTE_USER", "X_TinyPKI_Proxy"):
             status, content, _ = self.service.request("GET", "/", cert=self.janusz, headers={name: "spoofed"})
             check(status == 400 or b"spoofed" not in content, f"{name} from outside: {status} {content[:500]!r}")
@@ -809,19 +826,11 @@ asyncio.run(main())
                 check(redirected(Http(f"http://{ACCESS_HOST}:{ACCESS_HTTP_PORT}", None), path, ACCESS_SERVICES_PORT, name),
                       f"plain HTTP: {name}, {path}")
         # asking is only for the reverse proxy
-        path = f"/internal/gateway/authorize?hostname={SERVICE_HOST}"
-        status, content, _ = self.https.request("GET", path, cert=self.janusz)
-        check(status == 404, f"at the portal: {status} {content[:200]!r}")
-        probe = self.dc("exec", "-T", "webapp", "python3", "-c", "import http.client\nc = http.client.HTTPConnection('127.0.0.1', 8080)\n"
-                        f"c.request('GET', '{path}')\nprint(c.getresponse().status)").stdout.strip()
-        check(probe == "401", f"without the token: {probe}")
+        out = self.dc("exec", "-T", "gateway", "wget", "-q", "-O-", f"http://gateway-dmz:8080/authorize?hostname={SERVICE_HOST}", check_rc=False)
+        check("401" in out.stderr, f"without the token: {out.stdout} {out.stderr}")
 
     @step("services behind the reverse proxy: the panel, revocation, leftovers")
     def panel_revocation_and_leftovers(self) -> None:
-        me = self.https.json("GET", "/api/me", cert=self.janusz)
-        check([s["name"] for s in me["services"]] == ["Grafana / main", "Wiki"] and me["role"] is None, f"{me}")
-        check(me["version"] is None, "TinyPKI's version is only for the panel's users")
-        check(self.https.json("GET", "/api/me", cert=self.partner)["services"] == [], "nothing for others")
         check(self.https.request("GET", "/api/services", cert=self.janusz)[0] in (401, 403), "only for administrators")
         access = {s["service"]: s for s in self.admin("GET", f"x509/certs/{serial_of(self.janusz[0])}/services")["services"]}
         check(access["Wiki"]["allowed"] and access["Wiki"]["groups"] == ["staff"], f"{access}")
@@ -831,34 +840,69 @@ asyncio.run(main())
 
         check(self.status_of(self.janusz) == 200, "before revoking")
         self.admin("POST", "x509/revoke", serial_no=serial_of(self.janusz[0]), reason="superseded")
+        self.forget_answers()
         check(self.status_of(self.janusz) == 401 and self.status_of(self.grazyna) == 200, "revoked")
+        events = [json.loads(line) for line in self.dc("exec", "-T", "webapp", "python", "-m", "app.cli", "audit").stdout.splitlines()]
+        found = {(e["event"], e["by"], e.get("reason")): e for e in events if e.get("hostname") == SERVICE_HOST}
+        for expected in (("Service used", "janusz@staff.test", None), ("Access to a service refused", "partner@staff.test", "SERVICE_ACCESS_DENIED"),
+                         ("Access to a service refused", None, "CLIENT_CERT_REVOKED")):
+            check(expected in found and found[expected]["client"] and found[expected]["serial_no"], f"no event {expected}: {list(found)}")
         self.admin("DELETE", "access-groups/staff", 400)
         self.admin("DELETE", "blueprints/staff", 400)
         self.admin("DELETE", "identity-providers/GitHub", 400)
         out = self.dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", check_rc=False).stdout
         check("2 published through the reverse proxy" in out, out)
+
+        # without the webapp, which reads the revocations, access goes on for as long as they are known well enough
+        self.dc("stop", "webapp")
+        check(self.status_of(self.grazyna) == 200, "without the webapp")
+        status, content, _ = wait_until(lambda: (lambda answer: answer if answer[0] != 200 else None)(
+            self.service.request("GET", "/", cert=self.grazyna)), "revocations to be out of date", timeout=60)
+        check(status == 503 and b"INDEX_STALE" in content, f"revocations are out of date: {status} {content[:200]!r}")
+        self.dc("start", "webapp")
+        wait_until(lambda: self.status_of(self.grazyna) == 200, "access with the webapp", timeout=60)
+        self.dc("stop", "gateway-dmz")
+        check(self.status_of(self.grazyna) == 502, "nobody gets in without gateway-dmz")
+        self.dc("start", "gateway-dmz")
+        wait_until(lambda: self.status_of(self.grazyna) == 200, "access with gateway-dmz", timeout=30)
+
+        # the webapp has been updated, and gateway-dmz hasn't
+        def set_schema(version: str) -> None:
+            self.dc("exec", "-T", "db", "psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "tinypki", "-c",
+                    f"UPDATE alembic_version SET version_num = '{version}'")
+
+        schema = self.dc("exec", "-T", "db", "psql", "-qAt", "-U", "postgres", "tinypki", "-c", "SELECT version_num FROM alembic_version").stdout.strip()
+        set_schema("9999")
+        self.forget_answers()
+        check(self.status_of(self.grazyna) in (502, 503), "another version of the schema")
+        container = self.dc("ps", "-a", "-q", "gateway-dmz").stdout.strip()
+        wait_until(lambda: json.loads(run(["docker", "inspect", container]).stdout)[0]["RestartCount"] > 1, "gateway-dmz to end, again and again")
+        check(self.status_of(self.grazyna) in (502, 503), "gateway-dmz doesn't start")
+        check('is of another version: it is ["9999"]' in self.dc.logs("gateway-dmz"), self.dc.logs("gateway-dmz")[-1000:])
+        set_schema(schema)
+        wait_until(lambda: self.status_of(self.grazyna) == 200, "gateway-dmz to start", timeout=90)
+
         self.allow(groups=["staff"], enabled=False)
         wait_until(lambda: not self.reachable(self.service), "Caddy to stop serving it", timeout=60)
 
-        # nobody gets in while TinyPKI doesn't answer, and Caddy also starts with services it can't use
+        # Caddy also starts with services it can't use
         self.dc("stop", "webapp")
-        check(self.status_of(self.grazyna, self.tls_service) in (502, 503), "TinyPKI is down")
         # the reverse proxies log requests that nothing answers
-        self.dc("stop", "dmz")
+        self.dc("stop", "portal-dmz")
         unused = "code=unused-code-1&state=unused-state-1"
-        check(self.https.request("GET", f"/public/api/redeem/callback?{unused}&iss=x")[0] in (502, 503), "the DMZ is down")
+        check(self.https.request("GET", f"/public/api/redeem/callback?{unused}&iss=x")[0] in (502, 503), "portal-dmz is down")
         check(self.https.request("GET", f"/api/identity-provider-test/callback?{unused}", cert=self.adm)[0] in (502, 503), "the webapp is down")
         for name, path in (("caddy-portal", "/public/api/redeem/callback"), ("caddy-admin", "/api/identity-provider-test/callback")):
             wait_until(lambda: path in self.dc.logs(name), f"{name} to log the request", timeout=20, interval=0.5)
         # with what providers send browsers back with, somebody signs in
         check(len(Browser.answers) > 20, f"answers of providers: {len(Browser.answers)}")
-        for name in ("webapp", "dmz", "caddy-portal", "caddy-admin", "gateway"):
+        for name in ("webapp", "portal-dmz", "gateway-dmz", "caddy-portal", "caddy-admin", "gateway"):
             logs = self.dc.logs(name)
             leaked = [v for v in (*Browser.answers, "unused-code-1", "unused-state-1") if v in logs]
             check(not leaked, f"{name}: {len(leaked)} answers of providers are in its log, e.g. {leaked[:1]}")
         logs = self.dc.logs("webapp")
         check("/public/api/redeem/callback" in logs and "/sign-in?provider=" in logs, "other addresses are logged completely")
-        self.dc("start", "dmz", "webapp")
+        self.dc("start", "portal-dmz", "webapp")
         wait_until(lambda: self.https.request("GET", "/public/healthz")[0] == 200, "the webapp", interval=0.5)
         self.dc("exec", "-T", "webapp", "sh", "-c", "echo 'broken {' > /run/tinypki/gateway/gateway.caddy")
         self.dc("restart", "gateway")
@@ -1228,7 +1272,7 @@ asyncio.run(main())
         other.collect(self.workdir, "sw4", "/", "email:sw4@e2e.test", blueprint="sso")
 
         self.switches("DISABLE_INVITATIONS", sign_in=())
-        # correct requests, or the DMZ would refuse them first
+        # correct requests, or portal-dmz would refuse them first
         sent = {"token": "a.b.c.d.e"}
         step_ = {"step": "0" * 16}
         for method, path, body in (("POST", "init", {"redeem_code": "AAAA-AAAA-AAAA-AAAA-AAAA"}), ("POST", "start", {}),
@@ -1248,7 +1292,12 @@ asyncio.run(main())
         wait_until(lambda: not self.reachable(self.service), "Caddy to stop serving it", timeout=60)
         refused(self.admin("POST", "access-groups", 403, name="more", rules=[]))
         refused(self.admin("PUT", "services/Kept", 403, hostname=SERVICE_HOST, upstream="http://echo_service:8000"))
-        check(self.admin("GET", "me")["services"] == [], "not offered")
+        # gateway-dmz has the switch too, for requests that still arrive
+        self.dc("up", "-d", "--no-deps", "--wait", "gateway-dmz")
+        ask = (f'wget -q -O- --header "X-TinyPKI-Proxy: $(cat /run/secrets/proxy/proxy_auth_token) x" '
+               f'"http://gateway-dmz:8080/authorize?hostname={SERVICE_HOST}"')
+        out = self.dc("exec", "-T", "gateway", "sh", "-c", ask, check_rc=False)
+        check(" 403 " in out.stderr, f"gateway-dmz with the switch: {out.stdout} {out.stderr}")
         check(len(self.admin("GET", "services")["services"]) == 1, "still listed")
         self.admin("DELETE", "services/Kept", 204)
 

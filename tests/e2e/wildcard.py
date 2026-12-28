@@ -106,7 +106,7 @@ class Wildcard(Scenario):
 
     @step("who can read the DNS provider's credentials and the keys")
     def who_can_read_the_keys(self) -> None:
-        for name in ("caddy-portal", "gateway", "caddy-http", "webapp", "dmz"):
+        for name in ("caddy-portal", "gateway", "caddy-http", "webapp", "portal-dmz", "gateway-dmz"):
             inspected = run(["docker", "inspect", self.dc("ps", "-q", name).stdout.strip()]).stdout
             check("dns.env" not in inspected and "e2e-dns-secret" not in inspected, f"{name} has the credentials")
             check(f"{WILDCARD_PROJECT}_wildcard:" not in inspected and (f"{WILDCARD_PROJECT}_wildcard-" in inspected)

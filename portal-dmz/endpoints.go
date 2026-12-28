@@ -21,7 +21,6 @@ const (
 	answersRedirect
 	answersCRL
 	answersPEM
-	answersAuthorization
 )
 
 type endpoint struct {
@@ -30,9 +29,7 @@ type endpoint struct {
 	body         []field
 	// the browser's session of getting a certificate goes along
 	session bool
-	// the client certificate goes along, and there has to be one
-	certificate bool
-	answer      answer
+	answer  answer
 	// for browsers: where they go when something about the request is incorrect
 	otherwise string
 }
@@ -56,7 +53,6 @@ var portalEndpoints = []endpoint{
 	{method: "GET", path: crlPath, answer: answersCRL},
 	{method: "GET", path: "/public/api/roots.pem", answer: answersPEM},
 	{method: "GET", path: "/public/api/intermediates.pem", answer: answersPEM},
-	{method: "GET", path: "/api/me", certificate: true},
 
 	{method: "POST", path: redeem + "init", session: true, body: []field{
 		{name: "redeem_code", check: checkRedeemCode, required: true}}},
@@ -80,12 +76,6 @@ var portalEndpoints = []endpoint{
 	{method: "POST", path: redeem + "verify-code", session: true, answer: answersNothing, body: []field{
 		{name: "step", check: checkStep, required: true}, {name: "code", check: checkCode, required: true}}},
 	{method: "POST", path: redeem + "start", session: true, body: []field{{name: "blueprint", check: checkName}}},
-}
-
-// All that the reverse proxy of the services can use.
-var gatewayEndpoints = []endpoint{
-	{method: "GET", path: "/internal/gateway/authorize", certificate: true, answer: answersAuthorization, query: []field{
-		{name: "hostname", check: checkHostname, required: true}}},
 }
 
 type description struct {

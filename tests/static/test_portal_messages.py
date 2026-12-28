@@ -19,7 +19,7 @@ def test_messages_are_still_the_same():
     assert len(sections) >= 5
 
     for name, lines in sections:
-        source = _joined((ROOT / name if name.split("/")[0] in ("webapp", "dmz") else ROOT / "frontend" / name).read_text())
+        source = _joined((ROOT / name if name.split("/")[0] in ("webapp", "portal-dmz") else ROOT / "frontend" / name).read_text())
         messages = re.findall(r'^    "(.*)",$', _joined(lines), re.MULTILINE)
         assert messages, name
         assert [m for m in messages if m not in source] == [], f"not in {name}"

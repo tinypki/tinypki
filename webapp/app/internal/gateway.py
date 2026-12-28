@@ -1,14 +1,15 @@
 """
 Services behind the reverse proxy: who can use them.
 
-The reverse proxy verifies the client certificate during the TLS handshake and then asks TinyPKI about every request
-(routers/gateway.py). The certificate has to be valid, exactly as for the panel (client_auth.py), so revoking it ends the
-access at once. It also has to come from a provisioner that the service trusts: anybody who can get a certificate from
-another one, e.g. with ACME, could choose a name that belongs to somebody else. Then the service has to name one of the
-certificate's identities, or a group with a rule that the certificate meets. Everything else is refused.
+The reverse proxy verifies the client certificate during the TLS handshake and then asks gateway-dmz about every request, a
+program of its own in the directory gateway-dmz/. The certificate has to be valid, exactly as for the panel (client_auth.py). It
+also has to come from a provisioner that the service trusts: anybody who can get a certificate from another one, e.g. with ACME,
+could choose a name that belongs to somebody else. Then the service has to name one of the certificate's identities, or a group
+with a rule that the certificate meets. Everything else is refused.
+
+The same rules are here for the panel, which shows what a certificate gives access to and why. Nobody gets in because of what
+this module says. Both have to agree: tests/test_gateway_decisions.py and gateway-dmz/decide_test.go check the same examples.
 """
-import hashlib
-import time
 from dataclasses import dataclass
 from typing import Annotated, Iterable, Optional
 
@@ -18,21 +19,12 @@ from pydantic import AfterValidator, BaseModel, Field, model_validator
 from sqlmodel import Session, select
 
 from .admins import cert_identities, normalize_identity, primary_name, sign_in_provisioners
-from .client_auth import valid_certificate, with_current_index
 from .exc import TinyPKIError, TinyPKIErrorReason
-from .features import DISABLED, Feature
 from .identity import provider_issuer
 from .validators import NonEmptyStr
 from ..config import TINYPKI_SERVICES_PORT
 from ..dbmodels.index import Certificate
 from ..dbmodels.tinypki import AccessGroup, Account, IdentityProvider, Service, TinyInvitation
-from ..dependencies import auth_engine
-from ..indexer import indexer
-
-# Decisions to let somebody in are remembered this long, unless the index or the configuration changes before
-CACHE_SECONDS = 5
-CACHE_SIZE = 10_000
-
 
 # --- rules ---
 
@@ -94,20 +86,28 @@ def _subject_values(cert: x509.Certificate, oid: x509.ObjectIdentifier) -> tuple
     return tuple(a.value for a in cert.subject.get_attributes_for_oid(oid) if isinstance(a.value, str))
 
 
-def certificate_facts(session: Session, indexed: Certificate) -> Facts:
-    cert = x509.load_pem_x509_certificate(indexed.cert_pem.encode("ascii"))
-    invitation = session.exec(select(TinyInvitation).where(TinyInvitation.serial_no == indexed.serial_no)).first()
-    account = session.get(Account, invitation.account_id) if invitation and invitation.account_id else None
-    provider = session.get(IdentityProvider, account.provider_name) if account else None
+def facts_of(cert: x509.Certificate, *, provisioner: Optional[str], blueprint: Optional[str],
+             identity_provider: Optional[str]) -> Facts:
     identities = tuple(cert_identities(cert))
 
     return Facts(
-        serial_no=indexed.serial_no,
+        serial_no=str(cert.serial_number),
         common_name=next(iter(_subject_values(cert, NameOID.COMMON_NAME)), None),
         identities=identities,
         email=next((i for i in identities if "@" in i), None),
         organizations=_subject_values(cert, NameOID.ORGANIZATION_NAME),
         organizational_units=_subject_values(cert, NameOID.ORGANIZATIONAL_UNIT_NAME),
+        provisioner=provisioner, blueprint=blueprint, identity_provider=identity_provider,
+    )
+
+
+def certificate_facts(session: Session, indexed: Certificate) -> Facts:
+    invitation = session.exec(select(TinyInvitation).where(TinyInvitation.serial_no == indexed.serial_no)).first()
+    account = session.get(Account, invitation.account_id) if invitation and invitation.account_id else None
+    provider = session.get(IdentityProvider, account.provider_name) if account else None
+
+    return facts_of(
+        x509.load_pem_x509_certificate(indexed.cert_pem.encode("ascii")),
         provisioner=indexed.provisioner_name,
         blueprint=invitation.blueprint_name if invitation else None,
         # another service may have got the provider's name since
@@ -186,93 +186,3 @@ def decide_all(session: Session, facts: Facts) -> list[tuple[Service, Decision]]
 
 def service_url(service: Service) -> str:
     return f"https://{service.hostname}" + (f":{TINYPKI_SERVICES_PORT}" if TINYPKI_SERVICES_PORT != 443 else "")
-
-
-# --- requests ---
-
-@dataclass(frozen=True)
-class Grant:
-    facts: Facts
-    decision: Decision
-    send_identity: bool
-    not_after: float
-
-
-class AccessRefused(TinyPKIError):
-    """The certificate is fine, but not for this service."""
-
-    def __init__(self, facts: Facts, service: Service, decision: Decision):
-        super().__init__(403, TinyPKIErrorReason.SERVICE_ACCESS_DENIED)
-        self.facts, self.service, self.decision = facts, service.name, decision
-
-
-class _Cache:
-    """Only of grants, so that access somebody has just been given works at once."""
-
-    def __init__(self):
-        self._grants: dict[tuple[str, bytes], tuple[float, tuple, Grant]] = {}
-        self.configuration = 0
-
-    def generation(self) -> tuple:
-        return self.configuration, indexer.generation
-
-    def get(self, key: tuple[str, bytes]) -> Optional[Grant]:
-        if key not in self._grants:
-            return None
-
-        until, generation, grant = self._grants[key]
-        is_current = time.monotonic() < until and generation == self.generation() and time.time() <= grant.not_after
-        return grant if is_current else None
-
-    def put(self, key: tuple[str, bytes], generation: tuple, grant: Grant) -> None:
-        if len(self._grants) >= CACHE_SIZE:
-            self._grants.clear()
-
-        self._grants[key] = (time.monotonic() + CACHE_SECONDS, generation, grant)
-
-
-_cache = _Cache()
-
-
-def forget_decisions() -> None:
-    """After any change of services, groups or anything else that decides about access."""
-    _cache.configuration += 1
-
-
-def _authorize(hostname: str, cert: x509.Certificate) -> Grant:
-    with Session(auth_engine) as session:
-        indexed = valid_certificate(session, cert)
-        service = session.exec(select(Service).where(Service.hostname == hostname, Service.enabled)).first()
-
-        if not service:
-            raise TinyPKIError(404, TinyPKIErrorReason.OBJECT_NOT_FOUND, "There is no such service.")
-
-        facts = certificate_facts(session, indexed)
-        decision = decide(service, load_groups(session), sign_in_provisioners(session), facts)
-
-        if not decision.allowed:
-            raise AccessRefused(facts, service, decision)
-
-        # these end up in headers, where a line break would start another one
-        if not all(v.isprintable() for v in (facts.common_name or "", *facts.identities)):
-            raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_INVALID)
-
-        return Grant(facts=facts, decision=decision, send_identity=service.send_identity,
-                     not_after=cert.not_valid_after_utc.timestamp())
-
-
-async def authorize(hostname: str, cert_der: bytes) -> tuple[Grant, bool]:
-    """Whether the certificate's owner can use the service; an error if not. Also says if the decision is a new one."""
-    if Feature.GATEWAY in DISABLED:
-        raise TinyPKIError(403, TinyPKIErrorReason.FEATURE_DISABLED)
-
-    key = (hostname, hashlib.sha256(cert_der).digest())
-
-    if (grant := _cache.get(key)) and not indexer.is_stale():
-        return grant, False
-
-    # read before the decision: if anything changes in the meantime, the decision is only used for this request
-    generation = _cache.generation()
-    grant = await with_current_index(cert_der, lambda cert: _authorize(hostname, cert))
-    _cache.put(key, generation, grant)
-    return grant, True

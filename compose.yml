@@ -1,4 +1,4 @@
-# TinyPKI bundle: Step CA, PostgreSQL, TinyPKI (API, web frontend and DMZ) and Caddy.
+# TinyPKI bundle: Step CA, PostgreSQL, TinyPKI (API, web frontend, portal-dmz and gateway-dmz) and Caddy.
 #
 #   echo "TINYPKI_HOSTNAME=pki.example.lan" > .env     # optional, default: tinypki.localhost
 #   echo "TINYPKI_CA_NAME=Example Ltd" >> .env          # optional, default: TinyPKI; can't be changed later
@@ -38,8 +38,6 @@ x-tinypki-env: &tinypki-env
   TINYPKI_SERVICES_HSTS: "${TINYPKI_SERVICES_HSTS:-}"
 
 x-webapp-options: &webapp-options
-  # where collaborators whose certificate doesn't give access to the panel are sent, e.g. https://intranet.example.com
-  TINYPKI_LANDING_URL: "${TINYPKI_LANDING_URL:-}"
   # one-time codes by e-mail and SMS; see "Verifying invited collaborators" in docs/setup-guide.md
   TINYPKI_SMTP_HOST: "${TINYPKI_SMTP_HOST:-}"
   TINYPKI_SMTP_PORT: "${TINYPKI_SMTP_PORT:-}"
@@ -137,7 +135,7 @@ services:
     restart: unless-stopped
     # postgres; its image would start as root and need capabilities just to become this user
     user: "70:70"
-    networks: [database]
+    networks: [database, gateway-database]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     shm_size: 128mb
@@ -230,7 +228,7 @@ services:
     mem_limit: 1g
     logging: *logging
     restart: unless-stopped
-    networks: [default, database, panel, dmz]
+    networks: [default, database, panel, portal-dmz]
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
@@ -300,42 +298,77 @@ services:
       frontend:
         condition: service_healthy
 
-  # all that the Internet-facing reverse proxies can connect to: serves the portal, and passes on checked requests to the
-  # few endpoints of the webapp that the extranet needs (dmz/). It has no connection to Step CA and the database
-  dmz:
+  # between the portal's reverse proxy and the webapp: serves the portal, and passes on checked requests to the few endpoints of
+  # the webapp that it needs (portal-dmz/). It has no connection to Step CA and the database
+  portal-dmz:
     <<: *internet-facing
-    image: ghcr.io/tinypki/tinypki-dmz:${TINYPKI_VERSION:-5}
+    image: ghcr.io/tinypki/tinypki-portal-dmz:${TINYPKI_VERSION:-5}
     logging: *logging
     restart: unless-stopped
-    networks: [dmz, extranet]
+    networks: [portal-dmz, extranet]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
-      DMZ_WEBAPP_URL: http://webapp:8080
+      PORTAL_DMZ_WEBAPP_URL: http://webapp:8080
       # its garbage collector doesn't know mem_limit by itself; Caddy's does
       GOMEMLIMIT: 400MiB
       # where an administrator's test of an identity provider goes on to
-      DMZ_ADMIN_URL: "https://${TINYPKI_ADMIN_HOSTNAME:-admin.tinypki.localhost}:${TINYPKI_ADMIN_PORT:-14443}"
-      DMZ_WEBAPP_TOKEN_FILE: /run/secrets/dmz/webapp_token
-      DMZ_PORTAL_TOKEN_FILE: /run/secrets/dmz/portal_token
-      DMZ_GATEWAY_TOKEN_FILE: /run/secrets/dmz/gateway_token
+      PORTAL_DMZ_ADMIN_URL: "https://${TINYPKI_ADMIN_HOSTNAME:-admin.tinypki.localhost}:${TINYPKI_ADMIN_PORT:-14443}"
+      PORTAL_DMZ_WEBAPP_TOKEN_FILE: /run/secrets/portal-dmz/webapp_token
+      PORTAL_DMZ_PORTAL_TOKEN_FILE: /run/secrets/portal-dmz/portal_token
     volumes:
       - type: volume
         source: secrets
-        target: /run/secrets/dmz
+        target: /run/secrets/portal-dmz
         read_only: true
         volume:
-          subpath: dmz
+          subpath: portal-dmz
     healthcheck:
       <<: *healthcheck
-      test: ["CMD", "/dmz", "healthcheck"]
+      test: ["CMD", "/portal-dmz", "healthcheck"]
     depends_on:
       webapp:
         condition: service_healthy
 
+  # decides about every request to a service: may the owner of this certificate use it? (gateway-dmz/). It reads what it needs from
+  # the database, with a role that can read nothing else, and connects to nothing but that. Only gateway can connect to it
+  gateway-dmz:
+    <<: *internet-facing
+    image: ghcr.io/tinypki/tinypki-gateway-dmz:${TINYPKI_VERSION:-5}
+    logging: *logging
+    restart: unless-stopped
+    networks: [gateway-dmz, gateway-database]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # its network has nobody else, and the server has no certificate
+      GATEWAY_DMZ_DATABASE_URL: postgresql://tinypki_gateway@db:5432/tinypki?sslmode=disable
+      GATEWAY_DMZ_DATABASE_PASSWORD_FILE: /run/secrets/gateway-dmz/db_password
+      GATEWAY_DMZ_TOKEN_FILE: /run/secrets/gateway-dmz/gateway_token
+      # where somebody whose certificate isn't valid gets another one
+      TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_PORTAL_PORT:-8443}"
+      TINYPKI_DISABLE_GATEWAY: "${TINYPKI_DISABLE_GATEWAY:-}"
+      # as for portal-dmz
+      GOMEMLIMIT: 400MiB
+    volumes:
+      - type: volume
+        source: secrets
+        target: /run/secrets/gateway-dmz
+        read_only: true
+        volume:
+          subpath: gateway-dmz
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/gateway-dmz", "healthcheck"]
+    depends_on:
+      # which creates and updates the tables, and says what the role can read
+      webapp:
+        condition: service_healthy
+
   # extranet, for the Internet: the portal, where collaborators get certificates, and the CRL. It knows no other hostname, and has a
-  # single backend, the dmz
+  # single backend, portal-dmz
   caddy-portal:
     <<: [*caddy, *internet-facing]
     image: ghcr.io/tinypki/tinypki-caddy-portal:${TINYPKI_VERSION:-5}
@@ -367,7 +400,7 @@ services:
         volume:
           subpath: caddy-portal
     depends_on:
-      dmz:
+      portal-dmz:
         condition: service_healthy
 
   # extranet, for the Internet: the services published in the panel. Whatever hostname is asked for, the TLS handshake fails
@@ -387,7 +420,7 @@ services:
       TINYPKI_WILDCARD_DOMAIN: "${TINYPKI_WILDCARD_DOMAIN:-}"
     ports:
       - "${TINYPKI_SERVICES_BIND:+${TINYPKI_SERVICES_BIND}:}${TINYPKI_SERVICES_PORT:-443}:443"
-    networks: [edge, extranet]
+    networks: [edge, gateway-dmz]
     volumes:
       - gateway:/data
       - wildcard-gateway:/run/tinypki/wildcard:ro
@@ -399,7 +432,7 @@ services:
         volume:
           subpath: gateway
     depends_on:
-      dmz:
+      gateway-dmz:
         condition: service_healthy
 
   # extranet, for the Internet: plain HTTP. It passes a public CA's checks (http-01) to the two reverse proxies above, and
@@ -499,17 +532,21 @@ configs:
   db-init:
     # Run by PostgreSQL's image when it creates the database. stepca owns Step CA's database; CREATEDB because Step CA always issues
     # CREATE DATABASE on start and only ignores "already exists", not "permission denied". tinypki owns its own database and may only
-    # read the three Step CA tables it indexes (created upfront, with Step CA's own definitions, to scope the grant).
+    # read the three Step CA tables it indexes (created upfront, with Step CA's own definitions, to scope the grant). tinypki_gateway is
+    # gateway-dmz's; the webapp gives it the few permissions that it needs (webapp/app/internal/gateway_role.py).
     content: |
       \set stepca_pw `cat /run/secrets/db/stepca_password`
       \set tinypki_pw `cat /run/secrets/db/tinypki_password`
+      \set gateway_pw `cat /run/secrets/db/gateway_password`
       CREATE ROLE stepca LOGIN CREATEDB PASSWORD :'stepca_pw';
       CREATE ROLE tinypki LOGIN PASSWORD :'tinypki_pw';
+      CREATE ROLE tinypki_gateway LOGIN PASSWORD :'gateway_pw';
       CREATE DATABASE stepca OWNER stepca;
       CREATE DATABASE tinypki OWNER tinypki;
       REVOKE ALL ON DATABASE stepca FROM PUBLIC;
       REVOKE ALL ON DATABASE tinypki FROM PUBLIC;
       GRANT CONNECT ON DATABASE stepca TO tinypki;
+      GRANT CONNECT ON DATABASE tinypki TO tinypki_gateway;
       \connect stepca
       SET ROLE stepca;
       CREATE TABLE IF NOT EXISTS x509_certs (nkey BYTEA CHECK (octet_length(nkey) <= 255), nvalue BYTEA, PRIMARY KEY (nkey));
@@ -531,11 +568,14 @@ networks:
     enable_ipv6: ${TINYPKI_IPV6:-false}
   # the way out for obtaining wildcard certificates, and nothing else
   wildcard:
-  # caddy-portal, gateway, caddy-http and the dmz; this network and the next one have no way out
+  # caddy-portal, caddy-http and portal-dmz. This network and the next two have no way out
   extranet:
     internal: true
-  # the dmz and the webapp
-  dmz:
+  # portal-dmz and the webapp
+  portal-dmz:
+    internal: true
+  # gateway and gateway-dmz
+  gateway-dmz:
     internal: true
   # caddy-admin, with what it publishes: the frontend and the webapp
   panel:
@@ -544,6 +584,9 @@ networks:
   intranet:
   # PostgreSQL, and the only ones that use it: Step CA, the webapp, bootstrap and backup
   database:
+    internal: true
+  # PostgreSQL and gateway-dmz
+  gateway-database:
     internal: true
 
 volumes:

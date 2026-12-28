@@ -6,23 +6,7 @@ export const fr: Texts = {
     pageNotFound: "Page introuvable",
     toStartPage: "Aller à la page d'accueil",
 
-    yourServices: "Vos services",
-    needCertificate: "Il vous faut un certificat",
-    needCertificateHint: "Avec un certificat dans votre navigateur, vous trouverez ici les services que vous pouvez utiliser.",
-    certificateRefused: "Votre certificat ne peut pas être utilisé",
-    unavailable: "Cette page n'est pas disponible",
-    getCertificate: "Obtenir un certificat",
-    tryAgain: "Réessayer",
-    justInstalled: "Vous venez d'installer votre certificat ?",
-    justInstalledHint: "Redémarrez le navigateur : fermez toutes ses fenêtres et ouvrez de nouveau cette page. Si cela ne suffit pas, essayez une "
-        + "fenêtre de navigation privée. Les navigateurs retiennent qu'aucun certificat n'a été choisi auparavant.",
-    certificateWorks: "Votre certificat fonctionne",
-    signedInAs: (name, services) => (
-        <>Vous utilisez le certificat <strong>{name}</strong> et avez accès {services
-            ? "à ces services." : "aux services qui acceptent votre certificat."}</>
-    ),
     continue: "Continuer",
-    openPanel: "Ouvrir l'administration de TinyPKI",
 
     getYourCertificate: "Obtenir votre certificat",
     steps: ["Vérification", "Demande", "Mot de passe", "Fichier"],
@@ -124,7 +108,6 @@ export const fr: Texts = {
     },
     afterInstall: "Redémarrez ensuite le navigateur : fermez toutes ses fenêtres. Ouvrez le site et choisissez le certificat lorsque le navigateur le demande. "
         + "S'il ne le demande pas, essayez une fenêtre de navigation privée.",
-    checkCertificate: "Vérifier qu'il fonctionne",
 
     messages: {
         "Incorrect or expired redeem code.": "Le code est incorrect ou a expiré.",
@@ -132,11 +115,6 @@ export const fr: Texts = {
         "Too much time has passed. Start over.": "Trop de temps s'est écoulé. Recommencez.",
         "Failed to issue certificate due to a runtime error. Please contact administrator.":
             "Une erreur a empêché l'émission du certificat. Contactez l'administrateur.",
-        "The presented client certificate is malformed or doesn't allow client authentication.":
-            "Votre certificat est endommagé ou ne permet pas de se connecter.",
-        "The presented client certificate was not issued by this Step CA.": "Votre certificat n'a pas été émis par cette autorité de certification.",
-        "The presented client certificate is revoked.": "Votre certificat a été révoqué.",
-        "The presented client certificate is expired or not yet valid.": "Votre certificat a expiré ou n'est pas encore valable.",
         "Too many requests. Try again in a minute.": "Trop de tentatives. Réessayez dans une minute.",
         "Too many users are using this page at the moment. Try again in a few seconds.":
             "Trop de personnes utilisent cette page en ce moment. Réessayez dans quelques secondes.",

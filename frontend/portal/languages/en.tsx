@@ -10,24 +10,7 @@ export const en = {
     pageNotFound: "Page not found",
     toStartPage: "Go to the start page",
 
-    // the start page
-    yourServices: "Your services",
-    needCertificate: "You need a certificate",
-    needCertificateHint: "With a certificate in your browser, you find the services you can use here.",
-    certificateRefused: "Your certificate can't be used",
-    unavailable: "This page is unavailable",
-    getCertificate: "Get a certificate",
-    tryAgain: "Try again",
-    justInstalled: "Have you just installed your certificate?",
-    justInstalledHint: "Restart the browser: close all of its windows and open this page again. If that doesn't help, try a private "
-        + "(incognito) window. Browsers remember that no certificate was chosen before.",
-    certificateWorks: "Your certificate works",
-    signedInAs: (name: string, services: number): ReactNode => (
-        <>You're signed in as <strong>{name}</strong> and can use {services
-            ? "these services." : "the services that accept your certificate."}</>
-    ),
     continue: "Continue",
-    openPanel: "Open TinyPKI's panel",
 
     // getting a certificate
     getYourCertificate: "Get your certificate",
@@ -133,7 +116,6 @@ export const en = {
     } as Record<Platform, string[]>,
     afterInstall: "Then restart the browser: close all of its windows. Open the website and choose the certificate when the browser asks for it. "
         + "If it doesn't ask, try a private (incognito) window.",
-    checkCertificate: "Check whether it works",
 
     /** null: they are English already */
     messages: null as Record<Message, string> | null,

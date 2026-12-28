@@ -1,13 +1,14 @@
-// The only part of TinyPKI that the Internet-facing reverse proxies can connect to.
+// The only part of TinyPKI that the portal's reverse proxy can connect to.
 //
 // It serves the portal's static files, and passes on what the extranet needs of the webapp's API and nothing else: see
 // endpoints.go for the list. Requests aren't forwarded. A new one is made of the values that were checked here, so
-// whatever else a client sent never reaches the webapp; answers are checked in the same way. It keeps no state, decides
-// nothing about access, and uses only Go's standard library.
+// whatever else a client sent never reaches the webapp; answers are checked in the same way. It keeps no state, never
+// sees a client certificate, and uses only Go's standard library.
 //
-//	browser -> caddy-portal --(portal's token)---> dmz --(extranet's token)--> webapp
-//	browser -> gateway -------(gateway's token)--> dmz --(extranet's token)--> webapp   may this certificate use this service?
-//	anybody -> caddy-http -----(no token)--------> dmz --(extranet's token)--> webapp   only the CRL
+//	browser -> caddy-portal --(portal's token)--> portal-dmz --(extranet's token)--> webapp
+//	anybody -> caddy-http -----(no token)-------> portal-dmz --(extranet's token)--> webapp   only the CRL
+//
+// Who can use the services behind the gateway is decided by another program, gateway-dmz.
 package main
 
 import (
@@ -70,18 +71,17 @@ func main() {
 			_ = json.NewEncoder(os.Stdout).Encode(describeEndpoints())
 			return
 		default:
-			fail("usage: dmz [healthcheck | endpoints]")
+			fail("usage: portal-dmz [healthcheck | endpoints]")
 		}
 	}
 
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 
 	handler, err := newServer(config{
-		webappURL:    strings.TrimSuffix(env("DMZ_WEBAPP_URL"), "/"),
-		adminURL:     strings.TrimSuffix(os.Getenv("DMZ_ADMIN_URL"), "/"),
-		webappToken:  tokenFrom("DMZ_WEBAPP_TOKEN_FILE"),
-		portalToken:  tokenFrom("DMZ_PORTAL_TOKEN_FILE"),
-		gatewayToken: tokenFrom("DMZ_GATEWAY_TOKEN_FILE"),
+		webappURL:   strings.TrimSuffix(env("PORTAL_DMZ_WEBAPP_URL"), "/"),
+		adminURL:    strings.TrimSuffix(os.Getenv("PORTAL_DMZ_ADMIN_URL"), "/"),
+		webappToken: tokenFrom("PORTAL_DMZ_WEBAPP_TOKEN_FILE"),
+		portalToken: tokenFrom("PORTAL_DMZ_PORTAL_TOKEN_FILE"),
 	})
 	if err != nil {
 		fail("%v", err)

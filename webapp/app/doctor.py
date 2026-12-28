@@ -32,6 +32,7 @@ from .internal.expiry_webhooks import read_authorities, read_pending
 from .internal.features import DISABLED, Feature
 from .internal.gateway import load_groups, matches_identity
 from .internal.gateway_config import unpublished
+from .internal.gateway_role import ROLE, role_exists
 from .internal.identity import decrypt_client_secret
 from .internal.messages import smtp_connect
 from .internal.provisioner_store import decrypt_provisioner
@@ -462,6 +463,10 @@ def _services(report: Report, _facts: Facts) -> None:
                    "The log of the webapp says why. Only the bundled reverse proxy can publish services.")
     elif enabled:
         report.add("Services", OK, f"{enabled} published through the reverse proxy")
+
+    if not role_exists(engine):
+        report.add("Services", WARN, f"the database has no role '{ROLE}', so gateway-dmz can't connect, and nobody can use a service",
+                   "Create it: docs/attach.md#2-database-access-for-tinypki. Then restart the webapp.")
 
 
 def _addresses(report: Report, _facts: Facts) -> None:

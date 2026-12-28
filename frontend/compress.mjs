@@ -1,5 +1,5 @@
 // Puts <name>.br next to the scripts and styles in a directory: node compress.mjs <directory>
-// For the portal, whose server (dmz/files.go) compresses nothing itself.
+// For the portal, whose server (portal-dmz/files.go) compresses nothing itself.
 import {readdirSync, readFileSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {brotliCompressSync, constants} from "node:zlib";

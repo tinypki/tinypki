@@ -76,7 +76,7 @@ const NoAccess = ({me}: { me: Me }) => (
             status="403"
             title="This panel is only for administrators and operators"
             subTitle={<>Your certificate works and you're signed in as <strong>{me.identity}</strong>.</>}
-            extra={me.portal_url && <Button type="primary" size="large" href={me.portal_url}>Go to your services</Button>}
+            extra={me.portal_url && <Button type="primary" size="large" href={me.portal_url}>Go to the portal</Button>}
         />
     </Layout>
 );

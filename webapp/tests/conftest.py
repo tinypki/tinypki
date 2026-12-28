@@ -7,7 +7,7 @@ import os
 os.environ.update(
     TINYPKI_SECRET="s" * 40,
     PROXY_AUTH_TOKEN="panel-token-for-tests",
-    DMZ_AUTH_TOKEN="dmz-token-for-tests",
+    PORTAL_DMZ_AUTH_TOKEN="dmz-token-for-tests",
     TINYPKI_DATABASE_URL="postgresql://nobody@database.invalid/tinypki",
     STEPCA_DATABASE_URL="postgresql://nobody@database.invalid/stepca",
     STEPCA_URL="https://stepca.invalid:9000",

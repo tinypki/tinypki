@@ -35,6 +35,10 @@ Once Step CA has started on PostgreSQL (it creates its tables then), as a superu
 CREATE ROLE tinypki LOGIN PASSWORD '<long random password>';
 CREATE DATABASE tinypki OWNER tinypki;
 
+-- for gateway-dmz, which decides who can use the services behind the gateway. TinyPKI itself gives it the few permissions it needs
+CREATE ROLE tinypki_gateway LOGIN PASSWORD '<another long random password>';
+GRANT CONNECT ON DATABASE tinypki TO tinypki_gateway;
+
 \connect stepca
 GRANT CONNECT ON DATABASE stepca TO tinypki;
 GRANT USAGE ON SCHEMA public TO tinypki;
@@ -51,7 +55,10 @@ STEPCA_URL=https://ca.example.lan:9000
 STEPCA_FINGERPRINT=<SHA-256 fingerprint of Step CA's root, e.g. from `step certificate fingerprint root_ca.crt`>
 STEPCA_DATABASE_URL=postgresql://tinypki:<password>@db.example.lan:5432/stepca
 TINYPKI_DATABASE_URL=postgresql://tinypki:<password>@db.example.lan:5432/tinypki
+TINYPKI_GATEWAY_DATABASE_URL=postgresql://tinypki_gateway:<other password>@db.example.lan:5432/tinypki
 ```
+
+`gateway-dmz` only connects with TLS. If the database server has none, add `?sslmode=disable` to its URL.
 
 Then:
 

@@ -3,11 +3,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.app import app
-from app.config import DMZ_AUTH_TOKEN
+from app.config import PORTAL_DMZ_AUTH_TOKEN
 from app.internal.exc import TinyPKIError, TinyPKIErrorReason, describe_validation_errors
 
 # as the DMZ sends requests; without the application's background tasks
-client = TestClient(app, headers={"X-TinyPKI-Proxy": f"{DMZ_AUTH_TOKEN} "}, raise_server_exceptions=False)
+client = TestClient(app, headers={"X-TinyPKI-Proxy": f"{PORTAL_DMZ_AUTH_TOKEN} "}, raise_server_exceptions=False)
 
 
 def error_of(response) -> dict:

@@ -1,7 +1,7 @@
 """
 Fresh install with automatic bootstrap; first administrator onboarded through the printed invitation; renewal of Caddy's
 certificate; sign-in through Caddy with and without a certificate; the panel apart from the extranet, whose reverse proxies
-reach nothing but the DMZ, which can't use the API even with an administrator's certificate; frontend and API routing; API used
+reach nothing but portal-dmz and gateway-dmz, which can't use the API even with an administrator's certificate; frontend and API routing; API used
 by the frontend; cross-site requests refused; Step CA's configuration (provisioners, webhooks, name policy, administrators),
 also after a restart of Step CA; regular user denied; immediate revocation of an administrator certificate; CRL verified with
 openssl; reserved names refused; provisioners with RSA, P-521 and Ed25519 keys; examples in the API's documentation; doctor;
@@ -73,7 +73,7 @@ class Bundle(Scenario):
         ps = self.dc("ps", "-a", "--format", "json").stdout
         states = {json.loads(line)["Service"]: json.loads(line)["State"] for line in ps.splitlines() if line}
         check(states.get("bootstrap") == "exited" and
-              {states.get(s) for s in ("caddy-admin", "caddy-portal", "caddy-http", "gateway", "dmz")} == {"running"} and "wildcard" not in states,
+              {states.get(s) for s in ("caddy-admin", "caddy-portal", "caddy-http", "gateway", "portal-dmz", "gateway-dmz")} == {"running"} and "wildcard" not in states,
               f"services: {states}")
 
     @step("bootstrap output, Caddy certificate")
@@ -152,7 +152,8 @@ class Bundle(Scenario):
 
     @step("a flood from outside has limits")
     def flood_limits(self) -> None:
-        for service, memory in {"caddy-portal": 512, "gateway": 512, "caddy-http": 512, "dmz": 512, "webapp": 1024, "db": 0}.items():
+        for service, memory in {"caddy-portal": 512, "gateway": 512, "caddy-http": 512, "portal-dmz": 512, "gateway-dmz": 512, "webapp": 1024,
+                                "db": 0}.items():
             host = json.loads(run(["docker", "inspect", self.dc("ps", "-q", service).stdout.strip()]).stdout)[0]["HostConfig"]
             check(host["Memory"] == memory << 20 and host["LogConfig"]["Config"].get("max-size") == ("100m" if service == "gateway" else "20m"),
                   f"{service}: {host}")
@@ -171,7 +172,7 @@ class Bundle(Scenario):
 
     @step("unfinished requests don't hold the portal")
     def unfinished_requests(self) -> None:
-        # more than the DMZ has connections to the webapp; the announced content never comes
+        # more than portal-dmz has connections to the webapp; the announced content never comes
         held = [self.ask(f"/public/api/{name}", "Content-Length: 10") for name in ("roots.pem", "intermediates.pem", "crl") for _ in range(20)]
         time.sleep(1)
         for path in ("/public/api/redeem/providers", "/public/api/roots.pem", "/public/api/crl"):
@@ -200,12 +201,11 @@ class Bundle(Scenario):
     def panel_is_apart(self) -> None:
         # nothing of the panel's on the extranet, whoever asks
         for path in ("/api/admins", "/api/x509/certs", "/openapi.json", "/public/docs", "/public/docs/swagger-ui.css",
-                     "/acme/acme/directory", "/internal/gateway/authorize?hostname=x", "/api/me/../admins", "/api/me/",
+                     "/acme/acme/directory", "/internal/gateway/authorize?hostname=x", "/api/me", "/api/me/../admins", "/api/me/",
                      "/public/api/../../api/admins", "/public/api/%2e%2e/%2e%2e/api/admins", "//api/admins",
                      self.scripts[self.panel]):
             status, content, _ = self.portal.request("GET", path, cert=self.adm)
             check(status in (400, 403, 404) or b'<div id="root">' in content, f"extranet, {path}: {status} {content[:200]!r}")
-        check(self.portal.json("GET", "/api/me", cert=self.adm)["panel_url"] == self.panel.base, "the panel's address for an administrator")
         # and at the panel's address nothing for those without a certificate
         for path in ("/", "/api/me", "/api/admins", "/openapi.json", "/public/docs", "/public/healthz", "/public/api/roots.pem",
                      "/access", self.scripts[self.panel]):
@@ -213,25 +213,33 @@ class Bundle(Scenario):
         for name in (HOST, "anything.test"):
             check(no_answer(self.panel, hostname=name), f"{name} at the panel's port")
 
-    @step("the DMZ is the only way from the extranet to the webapp")
-    def dmz_is_the_only_way(self) -> None:
+    @step("what the reverse proxies and the programs behind them can connect to")
+    def who_reaches_what(self) -> None:
         def reaches(service: str, host: str, port: int) -> bool:
             return self.dc("exec", "-T", service, "nc", "-z", "-w", "3", host, str(port), check_rc=False).returncode == 0
 
         proxies = ("caddy-portal", "gateway", "caddy-http")
         networks = json.loads(run(["docker", "inspect", self.dc("ps", "-q", "webapp").stdout.strip()]).stdout)[0]["NetworkSettings"]["Networks"]
         # the webapp also by its addresses
-        targets = [("dmz", 8080), ("webapp", 8080), ("frontend", 8080), ("ca", 9000), ("db", 5432), ("caddy-admin", 443),
+        targets = [("portal-dmz", 8080), ("gateway-dmz", 8080), ("webapp", 8080), ("frontend", 8080), ("ca", 9000), ("db", 5432), ("caddy-admin", 443),
                    *((n["IPAddress"], 8080) for n in networks.values())]
         attempts = [(proxy, *target) for proxy in proxies for target in targets]
         # at the same time: each one that fails takes seconds
         with ThreadPoolExecutor(len(attempts)) as pool:
             reached = [a for a, ok in zip(attempts, pool.map(lambda a: reaches(*a), attempts)) if ok]
-        check(reached == [(proxy, "dmz", 8080) for proxy in proxies], f"connections from the extranet: {reached}")
+        check(reached == [("caddy-portal", "portal-dmz", 8080), ("gateway", "gateway-dmz", 8080), ("caddy-http", "portal-dmz", 8080)],
+              f"connections from the extranet: {reached}")
+        # these two have no program for trying it, so by who is in their networks
+        members: dict[str, set[str]] = {}
+        for container in json.loads(run(["docker", "inspect", *self.dc("ps", "-q").stdout.split()]).stdout):
+            for network in container["NetworkSettings"]["Networks"]:
+                members.setdefault(network.removeprefix(f"{BUNDLE_PROJECT}_"), set()).add(container["Config"]["Labels"]["com.docker.compose.service"])
+        neighbours = {name: set().union(*(m for m in members.values() if name in m)) - {name} for name in ("portal-dmz", "gateway-dmz")}
+        check(neighbours == {"portal-dmz": {"webapp", "caddy-portal", "caddy-http"}, "gateway-dmz": {"gateway", "db"}}, f"{neighbours}")
 
         # nor does the intranet's side reach more than it needs
         attempts = [(name, *target) for name in ("caddy-admin", "frontend")
-                    for target in (("webapp", 8080), ("frontend", 8080), ("ca", 9000), ("db", 5432), ("dmz", 8080))]
+                    for target in (("webapp", 8080), ("frontend", 8080), ("ca", 9000), ("db", 5432), ("portal-dmz", 8080), ("gateway-dmz", 8080))]
         with ThreadPoolExecutor(len(attempts)) as pool:
             reached = [a for a, ok in zip(attempts, pool.map(lambda a: reaches(*a), attempts)) if ok]
         check(reached == [("caddy-admin", "webapp", 8080), ("caddy-admin", "frontend", 8080),
@@ -250,7 +258,7 @@ class Bundle(Scenario):
                     status = self.dc("exec", "-T", name, "sh", "-c", f"cat /proc/{process}/status").stdout
                     check(f"Uid:\t{PROXY_USERS[name].partition(':')[0]}\t" in status and "CapEff:\t0000000000000000" in status,
                           f"process {process} of {name}: {status}")
-            check(host["ReadonlyRootfs"] == (name in ("secrets", "ca", "bootstrap", "webapp", "frontend", "dmz", *PROXY_USERS)), f"{name}: read-only")
+            check(host["ReadonlyRootfs"] == (name in ("secrets", "ca", "bootstrap", "webapp", "frontend", "portal-dmz", "gateway-dmz", *PROXY_USERS)), f"{name}: read-only")
 
         for proxy, other in (("caddy-portal", "gateway"), ("gateway", "portal")):
             files = self.dc("exec", "-T", proxy, "find", "/run/tinypki", "/run/secrets").stdout
@@ -258,10 +266,32 @@ class Bundle(Scenario):
             check(("server.pem" in files) == (proxy == "caddy-portal"), f"the portal's key: {files}")
         check("No such file" in self.dc("exec", "-T", "caddy-http", "ls", "/run/tinypki", "/run/secrets", check_rc=False).stderr, "no secrets")
 
-    @step("the DMZ knows the public endpoints, and refuses the rest")
+    @step("what gateway-dmz can do in the database")
+    def database_role_of_the_gateway(self) -> None:
+        def query(sql: str, database: str = "tinypki") -> set[str]:
+            return set(self.dc("exec", "-T", "db", "psql", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", database, "-c", sql).stdout.split())
+
+        expected = set(self.dc("exec", "-T", "webapp", "python", "-c", """
+from app.internal.gateway_role import ADDS, READS
+for right, tables in (("SELECT", READS), ("INSERT", ADDS)):
+    for table, columns in tables.items():
+        for column in columns: print(f"{right}:{table}.{column}")
+""").stdout.split())
+        granted = query("""SELECT r || ':' || table_name || '.' || column_name FROM information_schema.columns,
+            unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) r
+            WHERE table_schema = 'public' AND has_column_privilege('tinypki_gateway', format('public.%I', table_name), column_name, r)""")
+        check(granted == expected and len(expected) > 20, f"columns: {granted ^ expected}")
+        check(query("""SELECT r || ':' || tablename FROM pg_tables, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'TRIGGER']) r
+            WHERE schemaname = 'public' AND has_table_privilege('tinypki_gateway', format('public.%I', tablename), r)""") == set(), "whole tables")
+        check(query("""SELECT 'stepca' WHERE has_database_privilege('tinypki_gateway', 'stepca', 'CONNECT')
+            UNION SELECT 'create' WHERE has_schema_privilege('tinypki_gateway', 'public', 'CREATE')
+            UNION SELECT 'role' FROM pg_roles WHERE rolname = 'tinypki_gateway' AND (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls)
+            UNION SELECT 'member' FROM pg_auth_members WHERE member = 'tinypki_gateway'::regrole""") == set(), "anything else")
+
+    @step("portal-dmz knows the public endpoints, and refuses the rest")
     def endpoints_of_the_dmz(self) -> None:
-        # the same endpoints, parameters and fields in both, apart from what the DMZ leaves out on purpose
-        described = json.loads(self.dc("exec", "-T", "dmz", "/dmz", "endpoints").stdout)
+        # the same endpoints, parameters and fields in both, apart from what portal-dmz leaves out on purpose
+        described = json.loads(self.dc("exec", "-T", "portal-dmz", "/portal-dmz", "endpoints").stdout)
         spec = self.panel.json("GET", "/openapi.json", cert=self.adm)
 
         def fields(operation: dict) -> list[str]:
@@ -272,10 +302,10 @@ class Bundle(Scenario):
 
         expected = [{"method": method.upper(), "path": path, "query": sorted(p["name"] for p in o.get("parameters", []) if p["in"] == "query"),
                      "body": fields(o)}
-                    for path, operations in spec["paths"].items() if path.startswith("/public/") or path == "/api/me"
+                    for path, operations in spec["paths"].items() if path.startswith("/public/")
                     for method, o in operations.items()]
         by_path = lambda e: (e["path"], e["method"])  # noqa: E731
-        check(sorted(described, key=by_path) == sorted(expected, key=by_path), f"the DMZ: {described}\nthe webapp: {expected}")
+        check(sorted(described, key=by_path) == sorted(expected, key=by_path), f"portal-dmz: {described}\nthe webapp: {expected}")
 
         # what isn't as it should be never gets to the webapp
         for method, path, status, kw in (("PUT", "/public/healthz", 405, {}), ("POST", "/public/api/redeem/init", 415, {}),
@@ -286,7 +316,8 @@ class Bundle(Scenario):
             check(got == status, f"{method} {path}: {got}")
         # the header that the reverse proxies authenticate themselves with can't come from outside
         for value in ("x", "wrong MIIB"):
-            check(self.portal.request("GET", "/api/me", headers={"X-TinyPKI-Proxy": value})[0] == 401, "a header from outside")
+            check(self.portal.request("GET", "/api/me", headers={"X-TinyPKI-Proxy": value})[0] == 404, "a header from outside")
+            check(self.portal.request("GET", "/public/healthz", headers={"X-TinyPKI-Proxy": value})[0] == 200, "it is replaced")
 
         # without any services published, there is nothing to see at their port
         services = Http(f"https://{HOST}:{SERVICES_PORT}", None)
@@ -312,7 +343,7 @@ class Bundle(Scenario):
                                for option in ((), ("--extranet",)))
         stored = {name: self.dc("exec", "-T", name, "cat", "/run/secrets/proxy/proxy_auth_token").stdout.strip()
                   for name in ("caddy-admin", "caddy-portal", "gateway")}
-        extranet_token = self.dc("exec", "-T", "webapp", "python", "-c", "from app.config import DMZ_AUTH_TOKEN as t; print(t)").stdout.strip()
+        extranet_token = self.dc("exec", "-T", "webapp", "python", "-c", "from app.config import PORTAL_DMZ_AUTH_TOKEN as t; print(t)").stdout.strip()
         check((stored["caddy-admin"], stored["caddy-portal"]) == (token, portal_token)
               and len({*stored.values(), extranet_token}) == 4, "a token for each")
         pem = "".join(open(self.adm[0]).read().partition("-----END CERTIFICATE-----")[:2])
@@ -335,7 +366,7 @@ class Bundle(Scenario):
             (HOST, {"X-Proxy-Auth": token, "X-Client-Cert": der}, "401 PROXY_AUTH_INVALID"),
             (HOST, {"X-TinyPKI-Proxy": token, "X-Client-Cert": der}, "401 AUTH_NO_CLIENT_CERT"),
             (HOST, {"X-TinyPKI-Proxy": f"{token} {der}"}, "200 OK"),
-            # somebody who took over the DMZ, and sends an administrator's certificate, which is public
+            # somebody who took over portal-dmz, and sends an administrator's certificate, which is public
             (HOST, {"X-TinyPKI-Proxy": f"{extranet_token} {der}"}, "403 NOT_ON_EXTRANET"),
             # the tokens of the reverse proxies in front of it are good for nothing here
             (HOST, {"X-TinyPKI-Proxy": f"{portal_token} {der}"}, "401 PROXY_AUTH_INVALID"),
@@ -343,10 +374,8 @@ class Bundle(Scenario):
         ]
         stolen = {"X-TinyPKI-Proxy": f"{extranet_token} {der}"}
         cases = [(host, headers, "/api/admins", expected) for host, headers, expected in cases] + [
-            (HOST, stolen, path, "403 NOT_ON_EXTRANET") for path in ("/openapi.json", "/public/docs", "/public/x", "/api/me/")
-        ] + [(HOST, stolen, "/api/me", "200 OK"),
-             # which only the extranet asks about
-             (HOST, {"X-TinyPKI-Proxy": f"{token} {der}"}, "/internal/gateway/authorize?hostname=x", "401 PROXY_AUTH_INVALID")]
+            (HOST, stolen, path, "403 NOT_ON_EXTRANET") for path in ("/openapi.json", "/public/docs", "/public/x", "/api/me", "/api/me/")
+        ]
         out = self.dc("exec", "-T", "webapp", "python3", "-c", probe,
                       json.dumps([c[:3] for c in cases])).stdout.strip().splitlines()
         check(out == [c[3] for c in cases], f"direct requests to the webapp: {out}")

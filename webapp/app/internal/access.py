@@ -10,8 +10,6 @@ from ..dbmodels.tinypki import AdminRole
 
 # the only one for certificates that don't give access to the panel: it tells their owners so
 ME_PATH = "/api/me"
-# asked by the services' reverse proxy, through the DMZ, about requests to services behind it; checks the client certificate itself
-GATEWAY_PATH = "/internal/gateway/authorize"
 
 
 def is_public_path(request: Request) -> bool:
@@ -20,14 +18,11 @@ def is_public_path(request: Request) -> bool:
 
 
 def check_proxy(request: Request) -> None:
-    """The DMZ can only use what the extranet consists of, even with an administrator's certificate."""
+    """portal-dmz can only use what the extranet consists of, even with an administrator's certificate."""
     path = request.scope["path"]
 
-    if sending_proxy(request) is Proxy.EXTRANET:
-        if not (path.startswith("/public/api/") or path in ("/public/healthz", ME_PATH, GATEWAY_PATH)):
-            raise TinyPKIError(403, TinyPKIErrorReason.NOT_ON_EXTRANET)
-    elif path == GATEWAY_PATH:
-        raise TinyPKIError(401, TinyPKIErrorReason.PROXY_AUTH_INVALID)
+    if sending_proxy(request) is Proxy.EXTRANET and not (path.startswith("/public/api/") or path == "/public/healthz"):
+        raise TinyPKIError(403, TinyPKIErrorReason.NOT_ON_EXTRANET)
 
 
 def operator_access(endpoint):
@@ -43,9 +38,9 @@ def is_operator(request: Request) -> bool:
 async def check_role(request: Request) -> None:
     """
     Dependency of all endpoints. app.py has refused everybody without a role already, except for ME_PATH. It's async, because
-    otherwise every request, the gateway's too, would wait for one of the threads that the endpoints run in.
+    otherwise every request would wait for one of the threads that the endpoints run in.
     """
-    if is_public_path(request) or request.scope["path"] in (ME_PATH, GATEWAY_PATH):
+    if is_public_path(request) or request.scope["path"] == ME_PATH:
         return
 
     role = request.state.auth_client_cert["role"]

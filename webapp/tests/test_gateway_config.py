@@ -101,7 +101,7 @@ def test_only_text_is_written(value):
         gateway_config._value(value)
 
 
-VALUES = dict(hostname="h", certificate=None, hsts=False, foreign_requests=False, gateway_path="/", upstream="http://a",
+VALUES = dict(hostname="h", certificate=None, hsts=False, foreign_requests=False, upstream="http://a",
               upstream_host=None, upstream_ca=[])
 
 

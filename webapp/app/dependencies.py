@@ -22,8 +22,8 @@ AUTH_CONNECTIONS = 16
 
 # of the panel and everything in the background
 engine = create_engine(TINYPKI_DATABASE_URL, echo=SQLALCHEMY_ECHO)
-# Apart, so that nobody else's requests can take all connections. The portal is open to anybody, and everything stops if the
-# checks of certificates do: signing in to the panel, and all services behind the gateway.
+# Apart, so that nobody else's requests can take all connections. The portal is open to anybody, and nobody
+# can sign in to the panel if the checks of certificates stop.
 portal_engine = create_engine(TINYPKI_DATABASE_URL, echo=SQLALCHEMY_ECHO, pool_size=PORTAL_CONNECTIONS, max_overflow=0)
 auth_engine = create_engine(TINYPKI_DATABASE_URL, echo=SQLALCHEMY_ECHO, pool_size=AUTH_CONNECTIONS, max_overflow=0)
 # as many as connections, so that none of them waits for one
