@@ -11,7 +11,7 @@ import type {Service, ServiceSettings} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
 import {Page, QueryError} from "../components/Page";
 import {TurnedOffAlerts, useTurnedOff} from "../components/TurnedOff";
-import {settingsOf, suggestedAcceptedProvisioners, toServiceSettings} from "../lib/gateway";
+import {HEADER_SETS, settingsOf, suggestedAcceptedProvisioners, toServiceSettings, withHeaders} from "../lib/gateway";
 
 type FormValues = ServiceSettings & { name: string };
 
@@ -31,6 +31,7 @@ function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () 
     const collaborators = Form.useWatch("collaborators", form);
     const chosen = Form.useWatch("groups", form);
     const trusted = Form.useWatch("provisioners", form);
+    const extraHeaders = Form.useWatch("extra_headers", form);
     const acme = provisioners?.filter((o) => o.type === "ACME" && trusted?.includes(o.name)).map((o) => o.name) ?? [];
 
     const submit = async ({name, ...settings}: FormValues) => {
@@ -101,9 +102,23 @@ function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () 
                                extra="Only if something doesn't work without it, such as signing in with SAML. Any website that somebody with access opens could then use the service as them, if it has no protection of its own.">
                         <Switch/>
                     </Form.Item>
-                    <Form.Item name="extra_headers" label="Additional headers"
-                               extra="The service gets only the usual headers of a request. Add what else it needs, with complete names; Enter adds one.">
-                        <Select mode="tags" open={false} suffixIcon={null} tokenSeparators={[",", " "]} placeholder="X-Example-Token"/>
+                    <Form.Item label="Additional headers"
+                               extra={<>
+                                   The service gets only the usual headers of a request. Add what else it needs, with complete names; Enter adds one.
+                                   <Flex gap={8} wrap style={{marginTop: 8}}>
+                                       {HEADER_SETS.map(({label, headers}) => (
+                                           <Button key={label} size="small" icon={<PlusOutlined/>}
+                                                   disabled={withHeaders(extraHeaders ?? [], headers).length === extraHeaders?.length}
+                                                   onClick={() => form.setFieldValue("extra_headers", withHeaders(extraHeaders ?? [], headers))}>
+                                               {label}
+                                           </Button>
+                                       ))}
+                                   </Flex>
+                               </>}>
+                        <Form.Item name="extra_headers" noStyle>
+                            <Select mode="tags" open={false} suffixIcon={null} tokenSeparators={[",", " "]} placeholder="X-Example-Token"
+                                    aria-label="Additional headers"/>
+                        </Form.Item>
                     </Form.Item>
                     <Form.Item name="upstream_host" label="Host header" extra="If the service only answers under its internal name. Empty: the public hostname.">
                         <Input autoComplete="off" placeholder="grafana.lan"/>

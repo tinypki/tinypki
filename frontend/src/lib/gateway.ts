@@ -48,6 +48,47 @@ export const suggestedAcceptedProvisioners = (registered: Provisioner[]) =>
         ? registered.filter((o) => o.allows_sign_in || o.name === COLLABORATORS_PROVISIONER).map((o) => o.name)
         : null;
 
+// RFC 4918
+const WEBDAV = ["Depth", "Destination", "If", "Lock-Token", "Overwrite", "Timeout"];
+
+/**
+ * What services need besides the headers that all of them get (CLIENT_HEADERS in webapp/app/internal/gateway_config.py), to choose
+ * from in the form. The names are written as TinyPKI stores them. Those of applications are from their source code. Never add one with
+ * which an application is told who the user is, such as X-Grafana-User: anybody who can use the service could send it.
+ */
+export const HEADER_SETS: { label: string; headers: string[] }[] = [
+    {label: "WebDAV", headers: WEBDAV},
+    // tus 1.0, and the draft of the IETF that follows it
+    {
+        label: "Resumable uploads", headers: [
+            "Tus-Resumable", "Upload-Checksum", "Upload-Complete", "Upload-Concat", "Upload-Defer-Length",
+            "Upload-Draft-Interop-Version", "Upload-Length", "Upload-Metadata", "Upload-Offset",
+        ],
+    },
+    {
+        label: "Grafana", headers: [
+            "X-Cache-Skip", "X-Dashboard-Title", "X-Dashboard-Uid", "X-Datasource-Uid", "X-Grafana-Action", "X-Grafana-Device-Id",
+            "X-Grafana-From-Expr", "X-Grafana-Nocache", "X-Grafana-Org-Id", "X-Panel-Id", "X-Panel-Plugin-Id", "X-Panel-Title",
+            "X-Plugin-Id", "X-Query-Group-Id",
+        ],
+    },
+    {
+        label: "Nextcloud", headers: [
+            ...WEBDAV, "Oc-Checksum", "Oc-Total-Length", "Ocs-Apirequest", "Requesttoken", "X-Hash", "X-Nc-Files", "X-Nc-Nickname",
+            "X-Nc-Skip-Trashbin", "X-Nc-Webdav-Auto-Mkcol", "X-Oc-Ctime", "X-Oc-Mtime",
+        ],
+    },
+    {label: "Proxmox VE", headers: ["Csrfpreventiontoken"]},
+];
+
+const lower = (names: string[]) => new Set(names.map((name) => name.toLowerCase()));
+
+/** Adds the headers that aren't there yet. */
+export const withHeaders = (names: string[], added: string[]) => {
+    const present = lower(names);
+    return [...names, ...added.filter((name) => !present.has(name.toLowerCase()))];
+};
+
 const optional = (value?: string | null) => value?.trim() || null;
 
 /** The settings of a service as its form has them. */

@@ -110,24 +110,25 @@ What this means for some popular applications; `GATEWAY` stands for the address 
 | ESPHome | `ESPHOME_USERNAME` and `ESPHOME_PASSWORD`: whoever can use it can run programs |
 | Forgejo, Gitea | `REVERSE_PROXY_TRUSTED_PROXIES=GATEWAY`; leave `ENABLE_REVERSE_PROXY_AUTHENTICATION_API` off |
 | Frigate | publish port `8971`, never `5000`, which has no login; `auth.trusted_proxies` with `GATEWAY` |
-| Grafana | see [below](#who-somebody-is); additional headers such as `X-Grafana-Org-Id` |
+| Grafana | see [below](#who-somebody-is); additional headers: "Grafana" |
 | Guacamole | `REMOTE_IP_VALVE_ENABLED=true` and `REMOTE_IP_VALVE_INTERNAL_PROXIES` with `GATEWAY`; replace `guacadmin`; additional header `Guacamole-Token` |
 | Home Assistant | `use_x_forwarded_for: true` and `trusted_proxies` with `GATEWAY` |
 | Jellyfin | `GATEWAY` under "Known proxies", then restart it; additional header `X-Emby-Authorization` |
 | Miniflux | to sign in with the headers: `AUTH_PROXY_HEADER=Remote-User` and `TRUSTED_REVERSE_PROXY_NETWORKS=GATEWAY/32` |
 | n8n | `N8N_PROXY_HOPS=1`; choose an authentication for every webhook; additional headers `push-ref`, `browser-id` |
 | Navidrome | to sign in with the headers: `ND_EXTAUTH_TRUSTEDSOURCES=GATEWAY/32`; create the administrator first; additional headers `X-ND-Authorization`, `X-ND-Client-Unique-Id` |
-| Nextcloud | `trusted_proxies` with `GATEWAY`, `overwriteprotocol` `https`; additional headers for WebDAV, `requesttoken`, `OCS-APIRequest` |
+| Nextcloud | `trusted_proxies` with `GATEWAY`, `overwriteprotocol` `https`; additional headers: "Nextcloud" |
 | Node-RED | `adminAuth`: whoever can use the editor can run programs |
 | Odoo | `proxy_mode = True`, `list_db = False` and a strong `admin_passwd` |
 | Open WebUI | to sign in with the headers: `WEBUI_AUTH_TRUSTED_EMAIL_HEADER=Remote-Email` |
 | Paperless-ngx | `PAPERLESS_TRUSTED_PROXIES=GATEWAY`; to sign in with the headers, `PAPERLESS_ENABLE_HTTP_REMOTE_USER`, but not `..._API` |
 | Prometheus | leave `--web.enable-admin-api` and `--web.enable-lifecycle` off |
-| Proxmox VE | `https://` with `/etc/pve/pve-root-ca.pem` as the CA; in `/etc/default/pveproxy`, `PROXY_REAL_IP_HEADER="X-Forwarded-For"` and `PROXY_REAL_IP_ALLOW_FROM="GATEWAY"`; additional header `CSRFPreventionToken` |
+| Proxmox VE | `https://` with `/etc/pve/pve-root-ca.pem` as the CA; in `/etc/default/pveproxy`, `PROXY_REAL_IP_HEADER="X-Forwarded-For"` and `PROXY_REAL_IP_ALLOW_FROM="GATEWAY"`; additional headers: "Proxmox VE" |
 | Uptime Kuma | leave "Disable Auth" off; "Trust Proxy" on |
 | Vaultwarden | `IP_HEADER=X-Forwarded-For` and `IP_HEADER_TRUSTED_PROXIES=GATEWAY`; never `DISABLE_ADMIN_TOKEN`; additional headers `Device-Type`, `Bitwarden-Client-Version` |
 
-They are from the applications' documentation and source code in December 2026. Check them with your version.
+They are from the applications' documentation and source code in December 2026. Check them with your version. Names in
+quotes are buttons that add [several headers](#which-headers-a-service-gets).
 
 ### Which headers a service gets
 
@@ -138,7 +139,11 @@ could take any of them for the word of a reverse proxy, for example about who th
 
 If something in a service doesn't work, such as uploading files or a mobile application, it may need more. Look into its
 documentation, or for headers that the browser's developer tools show with the request, and enter them under
-"More settings" > "Additional headers", with their complete names.
+"More settings" > "Additional headers", with their complete names. The buttons there add the ones for:
+
+* **WebDAV**, for file managers and synchronization;
+* **Resumable uploads**, with [tus](https://tus.io/) or the later standard of the IETF;
+* **Grafana**, **Nextcloud** (with WebDAV) and **Proxmox VE**.
 
 Don't add a header with which the service signs users in, such as `X-WEBAUTH-USER` for Grafana. Anybody who can use the service
 could put another name in it. `Remote-*`, `X-Forwarded-*` and others that only the reverse proxy may set are refused.

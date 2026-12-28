@@ -6,7 +6,8 @@ import {certificateStatus, certificateTitle, fileName, flatten, invitationStatus
 import {formatDuration, parseDuration, splitDuration} from "./duration";
 import {EMAIL_DOMAIN, fromSelfServiceForm, PRESETS, toSelfServiceForm, usernameSan} from "./identityProviders";
 import {
-    describeRule, fromRuleForm, suggestedAcceptedProvisioners, suggestedProvisioner, toRuleForm, toServiceSettings,
+    describeRule, fromRuleForm, HEADER_SETS, suggestedAcceptedProvisioners, suggestedProvisioner, toRuleForm, toServiceSettings,
+    withHeaders,
 } from "./gateway";
 import {generateKeys, generatePKCS12Password, normalizeRedeemCode, parseKeyAlgorithm} from "./redeem";
 import {sanProblem} from "./san";
@@ -311,5 +312,20 @@ describe("services behind the reverse proxy", () => {
             foreign_requests: true, extra_headers: ["Depth"],
         });
         expect(toServiceSettings({...settings, upstream: "HTTPS://wiki.lan"}).upstream_ca).toBe("PEM");
+    });
+
+    it("adds sets of headers without repeating one", () => {
+        const [webdav] = HEADER_SETS;
+        const once = withHeaders(["X-Mine", "depth"], webdav!.headers);
+        expect(once).toEqual(["X-Mine", "depth", "Destination", "If", "Lock-Token", "Overwrite", "Timeout"]);
+        expect(withHeaders(once, webdav!.headers)).toEqual(once);
+    });
+
+    it("has sets of headers that TinyPKI accepts and stores as they are", () => {
+        const all = HEADER_SETS.flatMap(({headers}) => headers);
+        expect(all.filter((name) => !/^[A-Z][a-z0-9]*(-[A-Z0-9][a-z0-9]*)*$/.test(name))).toEqual([]);
+        expect(all.filter((name) => /^(X-)?(Remote|Forwarded)|User|^Host$/.test(name))).toEqual([]);
+        // max_length of extra_headers: somebody could choose all of them
+        expect(HEADER_SETS.reduce<string[]>((names, {headers}) => withHeaders(names, headers), []).length).toBeLessThanOrEqual(50);
     });
 });
