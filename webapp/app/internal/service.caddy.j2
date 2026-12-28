@@ -53,76 +53,21 @@
 		respond @foreign "This request comes from another website, so it was refused." 403
 		{% endif %}
 		{#
-		  What only a reverse proxy tells a service, so none of it may come from the client. Services may trust some of these because
-		  they are behind a proxy. Caddy itself replaces only X-Forwarded-For, -Host and -Proto, and removes names with "_", which some
-		  programs can't tell from "-". "*" stands for any ending, so "Remote*" also covers "Remote.User".
+		  A service gets the headers in this list, and nothing else that the client sends: programs have too many names for who the user
+		  is, or where a request came from, to remove them all. There is no directive for that, so the ones to keep are remembered, all
+		  are removed, and those that weren't empty are put back. What a header says isn't read for placeholders
 		#}
-		{# who the user is: ours, and those of other proxies #}
-		request_header -Remote*
-		request_header -X-Remote*
-		request_header -Http-Remote*
-		request_header -X-TinyPKI*
-		request_header -X-WebAuth*
-		request_header -X-Auth-Request*
-		request_header -X-Auth-User*
-		request_header -X-Authentik*
-		request_header -X-User*
-		request_header -X-Email*
-		request_header -X-Goog-Authenticated-User*
-		request_header -Cf-Access-*
-		request_header -Tailscale-*
-		request_header -X-Authenticated*
-		{# not X-Auth-*: programs send tokens of their own in X-Auth-Token and X-Auth-Key #}
-		request_header -X-Auth-Email*
-		request_header -X-Auth-Name*
-		request_header -X-Auth-Group*
-		request_header -X-Auth-Role*
-		request_header -X-Groups
-		request_header -X-Proxy-User*
-		request_header -X-Vouch*
-		request_header -X-Pomerium*
-		request_header -X-Token-User*
-		request_header -X-Token-Subject*
-		request_header -X-Consumer*
-		request_header -X-Credential*
-		request_header -X-MS-Client-Principal*
-		request_header -X-Amzn-Oidc*
-		request_header -X-Goog-Iap*
-		{# the client's certificate #}
-		request_header -Client-Cert*
-		request_header -X-Client-Cert*
-		request_header -X-ClientCert*
-		request_header -X-Client-Verify*
-		request_header -X-Client-DN*
-		request_header -X-Client-S-DN*
-		request_header -X-Client-I-DN*
-		request_header -X-Client-CN*
-		request_header -X-Client-Subject*
-		request_header -X-Client-Issuer*
-		request_header -X-Client-Serial*
-		request_header -X-Client-Fingerprint*
-		request_header -X-TLS-Client*
-		request_header -X-SSL*
-		request_header -SSL-Client*
-		request_header -X-ARR-ClientCert
-		{# the address the request came from #}
-		request_header -Forwarded
-		request_header -X-Forwarded*
-		request_header -X-Real-IP
-		request_header -X-Client-IP
-		request_header -Client-IP
-		request_header -X-Cluster-Client-IP
-		request_header -True-Client-IP
-		request_header -CF-Connecting-IP*
-		{# the original address of the page, which some frameworks use instead of the one in the request #}
-		request_header -X-Original*
-		request_header -X-Rewrite-URL
-		request_header -X-Scheme
-		request_header -X-Url-Scheme
-		request_header -Front-End-Https
-		{# CGI programs would take it for the setting HTTP_PROXY ("httpoxy") #}
-		request_header -Proxy
-		{# not the client's, who could write anything behind the ":". X-Forwarded-Host is taken from it #}
+		vars {
+			{% for name in headers %}
+			{{ name }} {header.{{ name }}}
+			{% endfor %}
+		}
+		request_header -*
+		{% for name in headers %}
+		@{{ name }} not vars {vars.{{ name }}} ""
+		request_header @{{ name }} {{ name }} {vars.{{ name }}}
+		{% endfor %}
+		{# not the client's either, who could write anything behind the ":". X-Forwarded-Host is taken from it #}
 		request_header Host {{ address }}
 		forward_auth gateway-dmz:8080 {
 			uri /authorize?hostname={{ hostname }}

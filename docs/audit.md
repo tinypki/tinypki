@@ -72,8 +72,8 @@ These are the promises. If you find a way around one of them, please [report it]
 * `gateway` asks `gateway-dmz` about every request, before the service gets it (`forward_auth`). An open WebSocket is the exception: it's
   checked when it's opened.
 * `gateway-dmz` says yes only if every condition is met, and no if it can't find out. A yes is good for 5 seconds at most.
-* A client can't tell a service who it is, or under which address it was asked for. The headers that say so are removed first. Then
-  `Remote-*` is set from the answer of `gateway-dmz`, and `Host` from the settings.
+* A client can't tell a service who it is, or under which address it was asked for. All headers but [the usual ones](services.md#which-headers-a-service-gets)
+  are removed first. Then `Remote-*` is set from the answer of `gateway-dmz`, and `Host` from the settings.
 * A client can't tell `gateway-dmz` or `webapp` which certificate it has. Only a reverse proxy's token makes them believe the header
   `X-TinyPKI-Proxy`, and the reverse proxy replaces that header.
 * `portal-dmz` lets nothing through that isn't in `endpoints.go`, and passes no request on as it came.

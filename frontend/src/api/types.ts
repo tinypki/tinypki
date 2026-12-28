@@ -507,6 +507,8 @@ export interface ServiceSettings {
     send_identity: boolean;
     /** Whether other websites can change something in it through the browser of somebody with access. */
     foreign_requests: boolean;
+    /** Headers of clients that it gets besides the usual ones. */
+    extra_headers: string[];
     collaborators: string[];
     groups: string[];
     /** null: the ones allowed for signing in to the panel. */

@@ -97,6 +97,7 @@ The reverse proxy keeps everybody without a certificate away. It doesn't make up
   `X-Forwarded-For`. Otherwise it sees everybody under one address, and a private one: it may take them all for users in your
   own network and let them do more, or lock everybody out after the wrong passwords of one user. Enter exactly this address,
   never a whole network. If you use fail2ban, exclude it there.
+* **Add the headers it needs** besides [the usual ones](#which-headers-a-service-gets), if something in it doesn't work.
 * **Don't open a second way in** for webhooks, public links or mobile applications that can't use a client certificate. If you
   need one, let only these paths through.
 
@@ -109,24 +110,38 @@ What this means for some popular applications; `GATEWAY` stands for the address 
 | ESPHome | `ESPHOME_USERNAME` and `ESPHOME_PASSWORD`: whoever can use it can run programs |
 | Forgejo, Gitea | `REVERSE_PROXY_TRUSTED_PROXIES=GATEWAY`; leave `ENABLE_REVERSE_PROXY_AUTHENTICATION_API` off |
 | Frigate | publish port `8971`, never `5000`, which has no login; `auth.trusted_proxies` with `GATEWAY` |
-| Grafana | see [below](#who-somebody-is) |
-| Guacamole | `REMOTE_IP_VALVE_ENABLED=true` and `REMOTE_IP_VALVE_INTERNAL_PROXIES` with `GATEWAY`; replace `guacadmin` |
+| Grafana | see [below](#who-somebody-is); additional headers such as `X-Grafana-Org-Id` |
+| Guacamole | `REMOTE_IP_VALVE_ENABLED=true` and `REMOTE_IP_VALVE_INTERNAL_PROXIES` with `GATEWAY`; replace `guacadmin`; additional header `Guacamole-Token` |
 | Home Assistant | `use_x_forwarded_for: true` and `trusted_proxies` with `GATEWAY` |
-| Jellyfin | `GATEWAY` under "Known proxies", then restart it |
+| Jellyfin | `GATEWAY` under "Known proxies", then restart it; additional header `X-Emby-Authorization` |
 | Miniflux | to sign in with the headers: `AUTH_PROXY_HEADER=Remote-User` and `TRUSTED_REVERSE_PROXY_NETWORKS=GATEWAY/32` |
-| n8n | `N8N_PROXY_HOPS=1`; choose an authentication for every webhook |
-| Navidrome | to sign in with the headers: `ND_EXTAUTH_TRUSTEDSOURCES=GATEWAY/32`; create the administrator first |
-| Nextcloud | `trusted_proxies` with `GATEWAY`, `overwriteprotocol` `https` |
+| n8n | `N8N_PROXY_HOPS=1`; choose an authentication for every webhook; additional headers `push-ref`, `browser-id` |
+| Navidrome | to sign in with the headers: `ND_EXTAUTH_TRUSTEDSOURCES=GATEWAY/32`; create the administrator first; additional headers `X-ND-Authorization`, `X-ND-Client-Unique-Id` |
+| Nextcloud | `trusted_proxies` with `GATEWAY`, `overwriteprotocol` `https`; additional headers for WebDAV, `requesttoken`, `OCS-APIRequest` |
 | Node-RED | `adminAuth`: whoever can use the editor can run programs |
 | Odoo | `proxy_mode = True`, `list_db = False` and a strong `admin_passwd` |
 | Open WebUI | to sign in with the headers: `WEBUI_AUTH_TRUSTED_EMAIL_HEADER=Remote-Email` |
 | Paperless-ngx | `PAPERLESS_TRUSTED_PROXIES=GATEWAY`; to sign in with the headers, `PAPERLESS_ENABLE_HTTP_REMOTE_USER`, but not `..._API` |
 | Prometheus | leave `--web.enable-admin-api` and `--web.enable-lifecycle` off |
-| Proxmox VE | `https://` with `/etc/pve/pve-root-ca.pem` as the CA; in `/etc/default/pveproxy`, `PROXY_REAL_IP_HEADER="X-Forwarded-For"` and `PROXY_REAL_IP_ALLOW_FROM="GATEWAY"` |
+| Proxmox VE | `https://` with `/etc/pve/pve-root-ca.pem` as the CA; in `/etc/default/pveproxy`, `PROXY_REAL_IP_HEADER="X-Forwarded-For"` and `PROXY_REAL_IP_ALLOW_FROM="GATEWAY"`; additional header `CSRFPreventionToken` |
 | Uptime Kuma | leave "Disable Auth" off; "Trust Proxy" on |
-| Vaultwarden | `IP_HEADER=X-Forwarded-For` and `IP_HEADER_TRUSTED_PROXIES=GATEWAY`; never `DISABLE_ADMIN_TOKEN` |
+| Vaultwarden | `IP_HEADER=X-Forwarded-For` and `IP_HEADER_TRUSTED_PROXIES=GATEWAY`; never `DISABLE_ADMIN_TOKEN`; additional headers `Device-Type`, `Bitwarden-Client-Version` |
 
 They are from the applications' documentation and source code in December 2026. Check them with your version.
+
+### Which headers a service gets
+
+Of what a client sends, a service gets only the usual headers: what browsers send to every website, cookies, `Authorization`, and
+what many applications have in common, such as `X-Requested-With`, `X-CSRF-Token`, `X-API-Key` and `X-Auth-Token`. The
+complete list is `CLIENT_HEADERS` in [gateway_config.py](../webapp/app/internal/gateway_config.py). All others are removed: a service
+could take any of them for the word of a reverse proxy, for example about who the user is.
+
+If something in a service doesn't work, such as uploading files or a mobile application, it may need more. Look into its
+documentation, or for headers that the browser's developer tools show with the request, and enter them under
+"More settings" > "Additional headers", with their complete names.
+
+Don't add a header with which the service signs users in, such as `X-WEBAUTH-USER` for Grafana. Anybody who can use the service
+could put another name in it. `Remote-*`, `X-Forwarded-*` and others that only the reverse proxy may set are refused.
 
 ## Access groups
 
@@ -174,11 +189,9 @@ others don't need to know.
 | `Remote-Email` | the first e-mail address in the certificate, in lower case |
 | `Remote-Groups` | this service's access groups that the person belongs to, separated by commas |
 
-Headers without a value are left out. Values are UTF-8. Caddy removes these headers from what clients send themselves, so the
-service can use them to sign users in without a password. That includes other spellings of
-the names, such as `Remote_User`. It also removes what other reverse proxies would tell a service, such as `Forwarded`, `X-Real-IP`,
-`X-Original-URL` or `X-SSL-Client-Cert`, and headers with which some of them say who the user is, such as `X-User-Email` or
-`Tailscale-User-Login`. The client's address, as Caddy sees it, is in `X-Forwarded-For`. For Grafana:
+Headers without a value are left out. Values are UTF-8. Caddy removes these headers from what clients send themselves, in any
+spelling, as it does with everything but [the usual ones](#which-headers-a-service-gets). So the service can use them to sign users in
+without a password. The client's address, as Caddy sees it, is in `X-Forwarded-For`. For Grafana:
 ```
 GF_AUTH_PROXY_ENABLED=true
 GF_AUTH_PROXY_HEADER_NAME=Remote-User
@@ -196,6 +209,7 @@ GF_AUTH_DISABLE_LOGIN_FORM=true
 If a service signs users in with these headers:
 
 * Use exactly these names. A header that isn't in the table comes from the client, if at all, who can put anybody's name in it.
+  Never allow such a header as an additional one.
 * **`Remote-User` is the account.** Never use `Remote-Name` for that. Don't let collaborators choose the alternative names
   themselves: in blueprints for self-service, `email:{email}` is the best one.
 * Somebody who is named directly, and isn't in any of the service's groups, has no `Remote-Groups`. If the service decides

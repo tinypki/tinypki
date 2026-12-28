@@ -122,7 +122,7 @@ Internet ─┬─ caddy-portal ─┬─ portal-dmz ─ webapp ─ Step CA, dat
 * It reads what it needs from the database, with a role that can read only the columns that it needs, no secrets among them, and can add
   [audit events](#logs-and-audit-events). It can't change anything, and has no connection to `webapp` and Step CA.
 * It remembers each answer for 5 seconds, so that a page with a hundred pictures is decided about once.
-* It is a second lock: `gateway` removes headers that only it may set and picks the service by the hostname; `gateway-dmz`
+* It is a second lock: `gateway` removes headers that a client has no business sending and picks the service by the hostname; `gateway-dmz`
   checks both again, and refuses the request if anything slipped through, however the header's name is written.
 
 In the bundle, neither has a way out to the Internet. Both run without root privileges and with a read-only file system.

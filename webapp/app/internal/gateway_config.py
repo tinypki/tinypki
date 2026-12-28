@@ -53,6 +53,29 @@ _UPSTREAM_HOST = re.compile(r"[a-z0-9]([a-z0-9_.-]{0,251}[a-z0-9])?")
 _OWN_HOSTS = {"webapp", "frontend", "ca", "db", "caddy-admin", "caddy-portal", "caddy-http", "wildcard", "portal-dmz",
               "gateway-dmz", "gateway", "secrets", "bootstrap"}
 
+# What services get of the headers that a client sends. None of them says who the user is or where a request came from, which only
+# the reverse proxy may say; a service can have more of them (extra_headers)
+CLIENT_HEADERS = (
+    # what browsers and other programs send to any website
+    "Accept", "Accept-Charset", "Accept-Encoding", "Accept-Language", "Access-Control-Request-Headers", "Access-Control-Request-Method",
+    "Authorization", "Cache-Control", "Content-Digest", "Content-Disposition", "Content-Encoding", "Content-Language", "Content-Md5",
+    "Content-Range", "Content-Type", "Cookie", "Date", "Dnt", "If-Match", "If-Modified-Since", "If-None-Match", "If-Range",
+    "If-Unmodified-Since", "Last-Event-Id", "Origin", "Pragma", "Prefer", "Priority", "Range", "Referer", "Save-Data", "Sec-Ch-Ua",
+    "Sec-Ch-Ua-Mobile", "Sec-Ch-Ua-Platform", "Sec-Fetch-Dest", "Sec-Fetch-Mode", "Sec-Fetch-Site", "Sec-Fetch-User", "Sec-Gpc",
+    "Sec-Purpose", "Upgrade-Insecure-Requests", "User-Agent",
+    # WebSocket. The first two only have the value for it, see service.caddy.j2
+    "Connection", "Upgrade", "Sec-Websocket-Extensions", "Sec-Websocket-Key", "Sec-Websocket-Protocol", "Sec-Websocket-Version",
+    # what many applications have in common: against requests from other websites, tokens for programs, htmx and Turbo, Git
+    "X-Requested-With", "X-Csrf-Token", "X-Csrftoken", "X-Xsrf-Token", "X-Api-Key", "X-Auth-Token", "Idempotency-Key",
+    "Hx-Boosted", "Hx-Current-Url", "Hx-History-Restore-Request", "Hx-Prompt", "Hx-Request", "Hx-Target", "Hx-Trigger",
+    "Hx-Trigger-Name", "Turbo-Frame", "Git-Protocol",
+)
+_HEADER = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?")
+# What only the reverse proxy tells a service, and what belongs to the connection with the client
+_NOT_FROM_CLIENTS = re.compile(
+    r"(http-|x-)?remote(-.*)?|x-tinypki(-.*)?|(x-)?forwarded(-.*)?|x-real-ip|via|host|proxy(-.*)?|content-length|transfer-encoding|te|"
+    r"trailer|keep-alive|expect", re.IGNORECASE)
+
 
 # --- validation ---
 
@@ -136,6 +159,16 @@ def _host_header(value: str) -> str:
     return host + (f":{port}" if port else "")
 
 
+def _header_name(value: str) -> str:
+    if not _HEADER.fullmatch(value):
+        raise ValueError("expected the complete name of a header: letters, digits and \"-\"")
+    if _NOT_FROM_CLIENTS.fullmatch(value):
+        raise ValueError(f"only the reverse proxy may tell a service what is in {value}")
+
+    # HTTP doesn't tell upper and lower case apart. This is how Go, and so Caddy, writes them
+    return "-".join(part.capitalize() for part in value.split("-"))
+
+
 def _certificates(value: str) -> str:
     try:
         certificates = x509.load_pem_x509_certificates(value.encode("ascii"))
@@ -149,6 +182,7 @@ _STRIP = StringConstraints(strip_whitespace=True, min_length=1)
 ServiceHostname = Annotated[str, _STRIP, AfterValidator(_hostname)]
 Upstream = Annotated[str, _STRIP, AfterValidator(_upstream)]
 HostHeader = Annotated[str, _STRIP, AfterValidator(_host_header)]
+HeaderName = Annotated[str, _STRIP, AfterValidator(_header_name)]
 Certificates = Annotated[str, _STRIP, AfterValidator(_certificates)]
 
 
@@ -199,6 +233,8 @@ def render_service(service: Service, directory: str) -> str:
     return _TEMPLATE.render(
         hostname=service.hostname,
         address=service_address(service),
+        # each only once, or Caddy refuses the configuration
+        headers=list(dict.fromkeys((*CLIENT_HEADERS, *map(_header_name, service.extra_headers)))),
         certificate=_certificate_path(service.hostname, directory),
         hsts=SERVICES_HSTS,
         foreign_requests=service.foreign_requests,

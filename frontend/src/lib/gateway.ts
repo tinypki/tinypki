@@ -63,6 +63,7 @@ export const toServiceSettings = (values: ServiceSettings): ServiceSettings => {
         enabled: values.enabled,
         send_identity: values.send_identity,
         foreign_requests: values.foreign_requests,
+        extra_headers: values.extra_headers,
         collaborators: values.collaborators,
         groups: values.groups,
         provisioners: values.provisioners?.length ? values.provisioners : null,

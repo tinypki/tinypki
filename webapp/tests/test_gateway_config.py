@@ -24,7 +24,7 @@ def public_ca(monkeypatch):
 def service(**fields) -> SimpleNamespace:
     return SimpleNamespace(**{
         "name": "test", "hostname": "s.example.com", "upstream": "http://app:3000", "upstream_ca": None, "upstream_host": None,
-        "foreign_requests": False, "enabled": True, **fields})
+        "foreign_requests": False, "extra_headers": [], "enabled": True, **fields})
 
 
 def read(type_, value):
@@ -69,11 +69,31 @@ def test_hostname_that_the_wildcard_is_not_for(monkeypatch):
 
 
 @pytest.mark.parametrize("type_, prefix", [
-    (gateway_config.Upstream, "http://"), (gateway_config.ServiceHostname, ""), (gateway_config.HostHeader, "")])
+    (gateway_config.Upstream, "http://"), (gateway_config.ServiceHostname, ""), (gateway_config.HostHeader, ""),
+    (gateway_config.HeaderName, "")])
 @pytest.mark.parametrize("value", INJECTIONS)
 def test_nothing_can_be_injected_through_the_api(type_, prefix, value):
     with pytest.raises(ValueError):
         read(type_, prefix + value)
+
+
+@pytest.mark.parametrize("value", ["", "X_Token", "X-*", "-X", "X-", "X:", "X.Token", "\u212aey", "x" * 65,
+                                   # what only the reverse proxy says, or what is about its connection with the client
+                                   "Remote-User", "REMOTE-ADDR", "remote", "X-Remote-User", "Http-Remote-User", "X-TinyPKI-Proxy",
+                                   "Forwarded",
+                                   "X-Forwarded-Host", "X-Forwarded-User", "X-Real-IP", "Host", "Content-Length", "Transfer-Encoding",
+                                   "Proxy", "Proxy-Authorization"])
+def test_header_refuses(value):
+    with pytest.raises(ValueError):
+        read(gateway_config.HeaderName, value)
+
+
+def test_header_is_written_as_caddy_does():
+    assert [read(gateway_config.HeaderName, v) for v in (" depth ", "X-OC-MTime", "OCS-APIRequest", "If")] \
+        == ["Depth", "X-Oc-Mtime", "Ocs-Apirequest", "If"]
+    # otherwise one that a service adds could be there twice, which Caddy refuses
+    assert [read(gateway_config.HeaderName, v) for v in gateway_config.CLIENT_HEADERS] == list(gateway_config.CLIENT_HEADERS)
+    assert len(set(gateway_config.CLIENT_HEADERS)) == len(gateway_config.CLIENT_HEADERS)
 
 
 # --- what is written ---
@@ -83,6 +103,12 @@ def test_nothing_can_be_injected_through_the_api(type_, prefix, value):
 def test_nothing_can_be_injected_through_the_database(field, prefix, value):
     with pytest.raises((ValueError, TypeError)):
         gateway_config.render_service(service(**{field: prefix + value}), "/run/tinypki/gateway")
+
+
+@pytest.mark.parametrize("value", [*INJECTIONS, "Remote-User", "X-Forwarded-Host", "x_a"])
+def test_headers_from_the_database_are_checked_again(value):
+    with pytest.raises(ValueError):
+        gateway_config.render_service(service(extra_headers=[value]), "/run/tinypki/gateway")
 
 
 def test_only_harmless_characters_are_written():
@@ -101,7 +127,7 @@ def test_only_text_is_written(value):
         gateway_config._value(value)
 
 
-VALUES = dict(hostname="h", address="h", certificate=None, hsts=False, foreign_requests=False, upstream="http://a",
+VALUES = dict(hostname="h", address="h", headers=["Accept"], certificate=None, hsts=False, foreign_requests=False, upstream="http://a",
               upstream_host=None, upstream_ca=[])
 
 
@@ -118,6 +144,9 @@ def test_settings_have_an_effect(monkeypatch):
     assert "s.example.com" in plain and "http://app:3000" in plain and "/dir" not in plain
     assert "wiki.lan" in gateway_config.render_service(service(upstream_host="wiki.lan"), "/dir")
     assert gateway_config.render_service(service(foreign_requests=True), "/dir") != plain
+    assert gateway_config.render_service(service(extra_headers=["accept"]), "/dir") == plain
+    more = gateway_config.render_service(service(extra_headers=["depth", "Depth"]), "/dir")
+    assert "Depth" not in plain and more.count("@Depth not vars") == 1
 
     ca = pem(make_certificate("CA"))
     trusted = "".join(ca.splitlines()[1:-1])

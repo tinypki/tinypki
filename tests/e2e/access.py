@@ -561,7 +561,8 @@ asyncio.run(main())
                       # Caddy would refuse these, and all other services with them
                       {"upstream": "http://10.0.0.1:443"}, {"upstream": "https://10.0.0.1:80"}, {"upstream": "http://[10.0.0.1]"},
                       {"upstream_host": "{env.PROXY_AUTH_TOKEN}"}, {"upstream_ca": "x"}, {"upstream_ca": self.tls["upstream_ca"]},
-                      {"collaborators": ["*@e2e.test"]}, {"provisioners": []}, {"unknown": 1}):
+                      {"extra_headers": ["Remote-User"]}, {"extra_headers": ["X-Forwarded-Host"]}, {"extra_headers": ["X_Token"]},
+                      {"extra_headers": ["X-*"]}, {"collaborators": ["*@e2e.test"]}, {"provisioners": []}, {"unknown": 1}):
             self.admin("POST", "services", 422, name="x", **{**self.plain, **wrong})
         for wrong in ([{}], [{"identities": ["*"]}], [{"identities": ["a*@e2e.test"]}], [{"identities": ["*@*.test"]}], [{"x": ["y"]}]):
             self.admin("POST", "access-groups", 422, name="x", rules=wrong)
@@ -714,7 +715,7 @@ asyncio.run(main())
         spoofed = {"Remote-User": "root", "Remote_User": "root", "Remote-Groups": "admins", "remote_groups": "admins",
                    "Remote-Email": "root@e2e.test", "Remote_Email": "root", "Remote_Name": "root", "X-TinyPKI-Proxy": "x",
                    "Remote.User": "root"}
-        # what a service could believe because it's behind a reverse proxy
+        # what a service could believe because it's behind a reverse proxy, and names that TinyPKI has never heard of
         untrusted = ["Forwarded", "X-Forwarded-Uri", "X-Forwarded-Prefix", "X-Forwarded-User", "X-Forwarded-Client-Cert", "X-Real-IP",
                      "X_Real_IP", "X-Client-IP", "True-Client-IP", "X-Original-URL", "X-Rewrite-URL", "X-Remote-User", "X-WebAuth-User",
                      "X-Auth-Request-Email", "X-User", "X-User-Email", "X-Username", "X-Email", "X-Auth-User", "Http-Remote-User",
@@ -724,6 +725,7 @@ asyncio.run(main())
                      "X-Pomerium-Claim-Email", "X-Token-User-Email", "X-Token-Subject", "X-Consumer-Username",
                      "X-Credential-Identifier", "X-MS-Client-Principal-Name", "X-Amzn-Oidc-Identity", "X-Goog-Iap-Jwt-Assertion",
                      "X-ClientCert", "X-Client-Verify", "X-Client-DN", "X-Client-S-DN", "X-Client-I-DN", "X-Client-CN",
+                     "X-Grafana-User", "Oidc-Claim-Sub", "X-Id-Token", "X-Role", "Whatever", "Depth", "X-Client-Version",
                      "X-Client-Subject", "X-Client-Issuer", "X-Client-Serial", "X-Client-Fingerprint", "X-TLS-Client-Cert"]
         got = self.service.json("POST", "/api/x?a=%2F&b=1", cert=self.janusz, body={"a": 1}, headers=spoofed)
         check((got["method"], got["path"], got["body"]) == ("POST", "/api/x?a=%2F&b=1", '{"a": 1}'), f"{got}")
@@ -731,12 +733,15 @@ asyncio.run(main())
         check(seen == {"remote-user": "janusz@staff.test", "remote-name": "janusz", "remote-email": "janusz@staff.test",
                        "remote-groups": "staff"}, f"{seen}")
         check(got["headers"]["host"] == f"{SERVICE_HOST}:{ACCESS_SERVICES_PORT}", f"{got}")
-        kept = {"X-Requested-With": "spoofed", "X-Auth-Token": "spoofed", "X-Client-Version": "spoofed", "Authorization": "spoofed"}
+        kept = {"X-Requested-With": "spoofed", "X-Auth-Token": "spoofed", "X-Csrf-Token": "spoofed", "Authorization": "spoofed"}
         got = self.service.json("GET", "/", cert=self.janusz, headers={**kept, **dict.fromkeys(untrusted, "spoofed"),
                                                                        "X-Forwarded-For": "6.6.6.6", "X-Forwarded-Host": "spoofed",
                                                                        "X-Forwarded-Proto": "http"})["headers"]
         check({k for k, v in got.items() if "spoofed" in v} == {k.lower() for k in kept}, f"headers of the client's: {got}")
         check("6.6.6.6" not in got["x-forwarded-for"] and got["x-forwarded-proto"] == "https", f"{got}")
+        # the values of headers are only passed on, and there are no empty ones in place of those that weren't sent
+        got = self.service.json("GET", "/", cert=self.janusz, headers={"X-Api-Key": "{env.PROXY_AUTH_TOKEN} {header.Cookie}"})["headers"]
+        check(got["x-api-key"] == "{env.PROXY_AUTH_TOKEN} {header.Cookie}" and all(got.values()) and "cookie" not in got, f"{got}")
         # frameworks take the host for links, e.g. to a new password, from here. Caddy only compares what is before the ":"
         for port in (f"{ACCESS_SERVICES_PORT},evil.test", "evil.test", ",evil.test", "80"):
             got = self.service.json("GET", "/", cert=self.janusz, headers={"Host": f"{SERVICE_HOST}:{port}"})["headers"]
@@ -767,10 +772,11 @@ asyncio.run(main())
                   f"Connection: {value}: {got}")
         got = self.service.json("GET", "/", cert=self.grazyna)["headers"]
         check((got["remote-user"], got["remote-name"]) == ("grazyna@staff.test", "Grażyna"), f"{got}")
-        self.allow(groups=["staff"], send_identity=False, upstream_host="echo.lan")
+        self.allow(groups=["staff"], send_identity=False, upstream_host="echo.lan", extra_headers=["depth", "Depth", "X-Client-Version", "Accept"])
         got = wait_until(lambda: (lambda h: h if h["host"] == "echo.lan" else None)(
-            self.service.json("GET", "/", cert=self.janusz, headers=spoofed)["headers"]), "the new Host header", timeout=60)
+            self.service.json("GET", "/", cert=self.janusz, headers={**spoofed, "Depth": "1", "X-Client-Version": "2", "X-Role": "3"})["headers"]), "the new Host header", timeout=60)
         check(not [k for k in got if k.startswith("remote")], f"{got}")
+        check((got["depth"], got["x-client-version"], got.get("x-role")) == ("1", "2", None), f"additional headers: {got}")
         check(got["x-forwarded-host"] == f"{SERVICE_HOST}:{ACCESS_SERVICES_PORT}", f"{got}")
 
         def web_socket(cert, lines: str = "Connection: Upgrade\r\nUpgrade: websocket", upgraded_to: str = "websocket") -> tuple[int, bytes]:

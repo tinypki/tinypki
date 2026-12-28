@@ -15,7 +15,8 @@ from ..internal.api_examples import ROOT_PEM, SERIAL_NO, errors, examples
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.features import Feature, check_any_enabled
 from ..internal.gateway import Rule, certificate_facts, decide_all, service_url
-from ..internal.gateway_config import Certificates, HostHeader, ServiceHostname, Upstream, problem_of, publish_services
+from ..internal.gateway_config import Certificates, HeaderName, HostHeader, ServiceHostname, Upstream, problem_of, \
+    publish_services
 from ..internal.validators import NonEmptyStr
 
 router = APIRouter()
@@ -177,6 +178,9 @@ class ServiceSettings(BaseModel):
     foreign_requests: bool = Field(
         default=False, description="Accept requests that another website makes in somebody's browser and that could change "
                                    "something: other methods than GET, HEAD and OPTIONS, and WebSocket. Otherwise they get 403")
+    extra_headers: list[HeaderName] = Field(
+        default=[], examples=[["X-Example-Token"]], max_length=50,
+        description="Names of headers that the service gets from clients besides the usual ones. All others are removed")
     collaborators: list[Collaborator] = Field(
         default=[], examples=[["janusz@example.com"]],
         description="Who can use it: an e-mail SAN or a DNS SAN of their certificates, never the CN")
@@ -210,6 +214,7 @@ class ServiceOut(BaseModel):
     enabled: bool = Field(examples=[True])
     send_identity: bool = Field(examples=[True])
     foreign_requests: bool = Field(examples=[False])
+    extra_headers: list[str] = Field(examples=[[]])
     collaborators: list[str] = Field(examples=[["janusz@example.com"]])
     groups: list[str] = Field(examples=[["staff"]])
     provisioners: Optional[list[str]] = Field(examples=[None])

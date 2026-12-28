@@ -328,6 +328,8 @@ class Service(SQLModel, table=True):
     send_identity: bool = Field(default=False)
     # let other websites change something in it through the browser of somebody with access
     foreign_requests: bool = Field(default=False)
+    # headers of clients that the upstream gets besides the ones that all services get
+    extra_headers: List[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
 
     # who can use it: normalized identities, and names of access groups. Nobody else
     collaborators: List[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))

@@ -16,8 +16,8 @@ import {settingsOf, suggestedAcceptedProvisioners, toServiceSettings} from "../l
 type FormValues = ServiceSettings & { name: string };
 
 const NEW_SERVICE = {
-    enabled: true, send_identity: false, foreign_requests: false, collaborators: [], groups: [], provisioners: null, upstream_host: null,
-    upstream_ca: null,
+    enabled: true, send_identity: false, foreign_requests: false, extra_headers: [], collaborators: [], groups: [], provisioners: null,
+    upstream_host: null, upstream_ca: null,
 };
 
 function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () => void }) {
@@ -100,6 +100,10 @@ function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () 
                     <Form.Item name="foreign_requests" valuePropName="checked" label="Accept requests from other websites"
                                extra="Only if something doesn't work without it, such as signing in with SAML. Any website that somebody with access opens could then use the service as them, if it has no protection of its own.">
                         <Switch/>
+                    </Form.Item>
+                    <Form.Item name="extra_headers" label="Additional headers"
+                               extra="The service gets only the usual headers of a request. Add what else it needs, with complete names; Enter adds one.">
+                        <Select mode="tags" open={false} suffixIcon={null} tokenSeparators={[",", " "]} placeholder="X-Example-Token"/>
                     </Form.Item>
                     <Form.Item name="upstream_host" label="Host header" extra="If the service only answers under its internal name. Empty: the public hostname.">
                         <Input autoComplete="off" placeholder="grafana.lan"/>
