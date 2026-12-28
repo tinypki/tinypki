@@ -152,7 +152,8 @@ the moment they are invited, and they can't choose it. O and OU don't work well 
 
 A name only means something if not everybody can get a certificate with it. That's why services accept only certificates of
 provisioners allowed for signing in to the panel, by default `tinypki`. Others, such as ACME provisioners, have to be chosen for each
-service under "Accepted provisioners". With ACME, whoever controls a DNS name gets a certificate for it.
+service under "Accepted provisioners", also [the one for people](setup-guide.md#a-provisioner-for-people) that we recommend. With ACME,
+whoever controls a DNS name gets a certificate for it.
 
 [Operators](setup-guide.md#panel-users) choose the names in the certificates they invite collaborators to. If a service names
 collaborators, an operator can invite somebody under such a name. If that isn't acceptable, use groups with blueprints that aren't available to operators.

@@ -1,7 +1,12 @@
+import hashlib
+import re
+
 import pytest
 
+from app.dbmodels.tinypki import IdentityProvider, ProviderKind
+from app.internal.enrollment import Step
 from app.internal.exc import TinyPKIError
-from app.internal.identity import Profile
+from app.internal.identity import IdentityError, Profile, map_profile
 from app.internal.self_service import Condition, SelfService
 
 
@@ -57,3 +62,36 @@ def test_accounts_that_get_no_name(sans, fields):
 def test_settings_from_before_names_were_required():
     with pytest.raises(TinyPKIError):
         SelfService(provider="GitHub", common_name="{username}").names(profile())
+
+
+def provider_profile(**data) -> Profile:
+    mapping = {name: name for name in ("id", "username", "name", "email", "groups", "team")}
+    provider = IdentityProvider(name="GitHub", kind=ProviderKind.OAUTH2, client_id="x", client_secret_jwe="x", scopes="",
+                                authorization_url="https://github.com/login/oauth/authorize", mapping=mapping)
+    return map_profile(provider, {"id": 1, **data})
+
+
+@pytest.mark.parametrize("value", ["staff ", " staff", "staff\u00a0", "\u2003staff", "staff\n", "\tstaff", "sta\u200bff"])
+def test_values_that_only_look_like_another_one(value):
+    found = provider_profile(username=value, groups=["other", value], team=value, email=f"{value}@example.com")
+    assert (found.username, found.groups, found.custom["team"], found.email) == (None, ["other"], [], None)
+    assert not Condition(attribute="groups", values=["staff"]).matches(found)
+    assert not Condition(attribute="team", values=["staff"]).matches(found)
+
+    with pytest.raises(IdentityError):
+        provider_profile(id=value)
+
+
+def test_values_from_a_provider():
+    found = provider_profile(username="ann", name=" Ann\u200b Lee ", groups=["The staff", 9919], email="Ann@example.com")
+    assert (found.id, found.username, found.name, found.email) == ("1", "ann", "Ann Lee", "ann@example.com")
+    # numeric ids, e.g. of organizations on GitHub
+    assert Condition(attribute="groups", values=["9919"]).matches(found)
+
+
+def test_ids_of_steps_tell_nothing():
+    first, second = (Step(enrollment, destination="phone:+48123456789") for enrollment in ("a", "b"))
+    assert first.id == Step("a", destination="phone:+48123456789").id
+    assert len({first.id, second.id, hashlib.sha256(b"phone:+48123456789").hexdigest()[:16]}) == 3
+    # what the DMZ lets through
+    assert re.fullmatch("[0-9a-f]{16}", first.id)

@@ -115,7 +115,7 @@ function SelfServiceFields() {
                 </Form.List>
             </Form.Item>
             <Form.Item name={["self_service", "common_name"]} label="Common name (CN)"
-                       extra="From the account: {username}, {email}, {name} or {id}. Only shown to people and programs, and gives access to nothing. A name that somebody else's valid certificate has is refused.">
+                       extra="From the account: {username}, {email}, {name} or {id}. Only shown to people and programs, and gives access to nothing. Nobody verifies it, and several people can have the same.">
                 <Input placeholder="{username}" autoComplete="off"/>
             </Form.Item>
             <Form.Item name={["self_service", "subject_alt_names"]} label="Alternative names"
@@ -181,7 +181,8 @@ function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSa
             <Form.Item name="name" label="Name" rules={[{required: true, whitespace: true}]}>
                 <Input disabled={!!blueprint} autoComplete="off"/>
             </Form.Item>
-            <Form.Item name="provisioner_name" label="Provisioner" rules={[{required: true}]}>
+            <Form.Item name="provisioner_name" label="Provisioner" rules={[{required: true}]}
+                       extra="For people, use one whose certificate template only allows clients: with the default one, their certificates could pass for servers, too.">
                 <Select options={provisioners.map(({name}) => ({value: name, label: name}))}/>
             </Form.Item>
             <Form.Item name="grants_role" label="Access to this panel" dependencies={["provisioner_name"]}

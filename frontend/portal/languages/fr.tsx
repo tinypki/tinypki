@@ -164,6 +164,8 @@ export const fr: Texts = {
             "Un code vient d'être envoyé. Attendez une minute avant d'en demander un autre.",
         "Too many codes were sent today. Try again tomorrow or contact the administrator.":
             "Trop de codes ont été envoyés aujourd'hui. Réessayez demain ou contactez l'administrateur.",
+        "Too many wrong codes were entered for this address or number today. Try again tomorrow or contact the administrator.":
+            "Trop de codes erronés ont été saisis aujourd'hui pour cette adresse ou ce numéro. Réessayez demain ou contactez l'administrateur.",
         "Your account's data can't be used in a certificate": "Les données de votre compte ne peuvent pas être utilisées dans un certificat",
         "TinyPKI doesn't answer at the moment. Try again later.": "TinyPKI ne répond pas pour le moment. Réessayez plus tard.",
         "The server responded with HTTP": "Le serveur a répondu par une erreur HTTP",

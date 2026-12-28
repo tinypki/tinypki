@@ -112,19 +112,18 @@ _LOOKALIKES = frozenset("\u2126\u212a\u212b")
 
 def _text(value: Any) -> Optional[str]:
     """
-    None for a text with invisible or control characters too. Without them it would be another one, which the provider never
-    confirmed, and which may belong to somebody else.
+    None for a text with invisible or control characters too, or with spaces around it. Without them it would be another one,
+    which the provider never confirmed, and which may belong to somebody else.
     """
     if isinstance(value, str):
-        text = value.strip()
-        return text if text and text.isprintable() and _LOOKALIKES.isdisjoint(text) else None
+        return value if value and value == value.strip() and value.isprintable() and _LOOKALIKES.isdisjoint(value) else None
 
     return str(value) if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _display_name(value: Any) -> Optional[str]:
-    """People choose these freely, and in some languages they contain invisible characters."""
-    return _text("".join(c for c in value if c.isprintable()) if isinstance(value, str) else value)
+    """People choose these freely, and in some languages they contain invisible characters. Spaces around them don't matter."""
+    return _text("".join(c for c in value if c.isprintable()).strip() if isinstance(value, str) else value)
 
 
 def _texts(value: Any) -> list[str]:

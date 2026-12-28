@@ -287,13 +287,15 @@ class Enrollment(SQLModel, table=True):
 
 
 class VerificationCode(SQLModel, table=True):
-    """A one-time code sent by e-mail or SMS. Kept for a day, to limit how many are sent to one destination."""
+    """A one-time code sent by e-mail or SMS. Kept for a day, to limit how many are sent to one destination, and how
+    many wrong ones are entered for it."""
     __tablename__ = "verificationcode"
 
     id: int = Field(sa_column=Column(Integer, primary_key=True, autoincrement=True))
     enrollment_id: str = Field(index=True)
     destination: str = Field(index=True)
     code_hash: str = Field()
+    # 0 again after the right code
     attempts: int = Field(default=0)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     expires_at: datetime = Field()

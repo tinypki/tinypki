@@ -31,7 +31,7 @@ _DISABLED = (403, TinyPKIErrorReason.FEATURE_DISABLED)
 _GITHUB_DATA = {"user": "https://api.github.com/user", "emails": "https://api.github.com/user/emails",
                 "orgs": "https://api.github.com/user/orgs"}
 _GITHUB_MAPPING = {"id": "user.id", "username": "user.login", "name": "user.name", "email": "emails[?primary].email | [0]",
-                   "email_verified": "emails[?primary].verified | [0]", "groups": "orgs[].login"}
+                   "email_verified": "emails[?primary].verified | [0]", "groups": "orgs[].id"}
 _OIDC_MAPPING = {"username": "preferred_username", "name": "name", "email": "email", "email_verified": "email_verified",
                  "groups": "groups"}
 

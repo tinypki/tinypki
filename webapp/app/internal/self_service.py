@@ -15,7 +15,7 @@ from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlmodel import Session, func, or_, select, col
 
-from .admins import certificates_by_identity, invitation_names
+from .admins import certificates_by_identity, invitation_identities
 from .exc import TinyPKIError, TinyPKIErrorReason
 from .identity import Profile
 from .validators import NonEmptyStr, validate_subject_alt_name
@@ -237,7 +237,7 @@ def cancel_pending(session: Session, account_id: int, *, blueprint_name: Optiona
 
 
 def check_available(session: Session, account: Optional[Account], blueprint_name: str, settings: SelfService,
-                    cn: Optional[str], sans: list[str], now: datetime) -> None:
+                    sans: list[str], now: datetime) -> None:
     """Refuse when the account has enough certificates, or when a name isn't its own."""
     account_id = account.id if account else None
 
@@ -258,10 +258,10 @@ def check_available(session: Session, account: Optional[Account], blueprint_name
             raise TinyPKIError(400, TinyPKIErrorReason.CERTIFICATE_LIMIT)
 
     # Services recognize collaborators by the names in their certificates, so one name can't belong to two collaborators. It doesn't
-    # matter which provisioner the other certificate is from.
-    names = invitation_names(cn, sans)
-    certificates = {c.serial_no for certs in certificates_by_identity(session, names, now, any_provisioner=True,
-                                                                              include_common_names=True).values()
+    # matter which provisioner the other certificate is from. Only alternative names count: nobody verifies the CN, so with a full
+    # name or somebody's address there, an account could keep its owner from getting a certificate.
+    names = invitation_identities(sans)
+    certificates = {c.serial_no for certs in certificates_by_identity(session, names, now, any_provisioner=True).values()
                     for c in certs}
     own = set(session.exec(select(TinyInvitation.serial_no).where(
         col(TinyInvitation.serial_no).in_(certificates), TinyInvitation.account_id == account_id)).all()) if account else set()
@@ -279,7 +279,7 @@ def check_available(session: Session, account: Optional[Account], blueprint_name
     for invitation in pending:
         if account and invitation.account_id == account_id:
             continue
-        if set(names) & set(invitation_names(invitation.subject_common_name, invitation.subject_alt_names)):
+        if set(names) & set(invitation_identities(invitation.subject_alt_names)):
             raise TinyPKIError(409, TinyPKIErrorReason.NAME_TAKEN)
 
 
@@ -287,12 +287,12 @@ _availability: dict[tuple, tuple[float, int, Optional[str]]] = {}
 
 
 def availability(session: Session, account: Optional[Account], blueprint_name: str, settings: SelfService,
-                 cn: Optional[str], sans: list[str], now: datetime) -> Optional[str]:
+                 sans: list[str], now: datetime) -> Optional[str]:
     """
     What check_available() has against it, for showing it. The page asks again and again, and every answer takes going
     through all valid certificates, so it's remembered for a few seconds. Nothing is ever issued because of this answer.
     """
-    key = (account.id if account else None, blueprint_name, settings.max_certificates, cn, *sans)
+    key = (account.id if account else None, blueprint_name, settings.max_certificates, *sans)
     until, generation, problem = _availability.get(key, (0, 0, None))
 
     if time.monotonic() < until and generation == indexer.generation:
@@ -302,7 +302,7 @@ def availability(session: Session, account: Optional[Account], blueprint_name: s
     generation = indexer.generation
 
     try:
-        check_available(session, account, blueprint_name, settings, cn, sans, now)
+        check_available(session, account, blueprint_name, settings, sans, now)
         problem = None
     except TinyPKIError as e:
         problem = e.message

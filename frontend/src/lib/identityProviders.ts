@@ -37,25 +37,25 @@ export const PRESETS: Record<string, Preset> = {
     github: {
         label: "GitHub OAuth",
         name: "GitHub",
-        hint: "Create an OAuth app in GitHub: Settings → Developer settings → OAuth Apps. Groups are all the user's organizations; an organization may have to approve the app before it's visible. If you don't need them, remove the scope read:org, the address orgs and the expression for groups: GitHub then doesn't ask collaborators for access to their organizations.",
+        hint: "Create an OAuth app in GitHub: Settings → Developer settings → OAuth Apps. Groups are the numeric ids of all the user's organizations, because names can pass to somebody else; \"Test signing in\" shows them. An organization may have to approve the app before it's visible. If you don't need them, remove the scope read:org, the address orgs and the expression for groups: GitHub then doesn't ask collaborators for access to their organizations.",
         settings: {
             ...GITHUB,
             scopes: "user:email read:org",
             data_urls: {...GITHUB.data_urls, orgs: "https://api.github.com/user/orgs?per_page=100"},
-            mapping: {...GITHUB.mapping, groups: "orgs[].login"},
+            mapping: {...GITHUB.mapping, groups: "orgs[].id"},
         },
     },
     github_app: {
         label: "GitHub App in an organization",
         name: "GitHub",
-        hint: "TinyPKI only learns whether the user is a member of this one organization. Create the app in the organization's settings: Developer settings → GitHub Apps, without a webhook, with read-only access to Members (organization permissions) and Email addresses (account permissions). Install it in the organization, and replace <organization> in the address membership below.",
+        hint: "TinyPKI only learns whether the user is a member of this one organization. Create the app in the organization's settings: Developer settings → GitHub Apps, without a webhook, with read-only access to Members (organization permissions) and Email addresses (account permissions). Install it in the organization, and replace <organization> in the address membership below. Groups contain the organization's numeric id, because its name can pass to somebody else; \"Test signing in\" shows it.",
         settings: {
             ...GITHUB,
             // the app's permissions apply instead
             scopes: "",
             data_urls: {...GITHUB.data_urls, membership: "https://api.github.com/user/memberships/orgs/<organization>"},
             // without those who haven't accepted their invitation to the organization yet
-            mapping: {...GITHUB.mapping, groups: "[membership][?state=='active'].organization.login"},
+            mapping: {...GITHUB.mapping, groups: "[membership][?state=='active'].organization.id"},
         },
     },
     google: {
