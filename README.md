@@ -74,6 +74,7 @@ More recent versions will most likely also work fine.
 ## Documentation
 
 * [Tutorial](docs/tutorial.md) - the recommended installation from scratch, step by step, with a public wildcard certificate;
+* [DNS Providers](docs/dns-providers.md) - the step of the tutorial that depends on where your DNS is;
 * [Demo Guide](docs/demo-guide.md) - a minimal guide if you want to quickly setup the project to try it on;
 * [Setup Guide](docs/setup-guide.md) - the full setup guide;
 * [Migrating existing Step CA](docs/migration.md) - moving an existing Step CA instance into the bundle;

@@ -16,8 +16,7 @@ The price is an API key for your DNS, which TinyPKI keeps away from everything t
 
 ## The domain
 
-You need **a public domain of your own**. The tutorial assumes that you have `example.com`, with its DNS at OVH; for others, see
-[Other DNS providers](#other-dns-providers).
+You need **a public domain of your own**. The tutorial assumes that you have `example.com`, at any DNS provider with an API.
 
 Set a part of it aside for TinyPKI. Here it's `gw.example.com`: everything under it, `*.gw.example.com`, is only for TinyPKI and the services that
 it publishes. You can go on using `example.com` itself and all its other subdomains, such as `www.example.com`, for ordinary public
@@ -46,35 +45,27 @@ Add one record to the zone `example.com`:
 |---|---|---|
 | `*.gw` | `A` | (public IP address where TinyPKI listens) |
 
-It covers the portal and every service that you'll ever publish. At OVH, it's under Web Cloud → Domain names → `example.com` → DNS zone
-→ Add an entry. (For IPv6, see [IPv6](setup-guide.md#ipv6) before you add an `AAAA` record.)
+It covers the portal and every service that you'll ever publish. (For IPv6, see [IPv6](setup-guide.md#ipv6) before you add an `AAAA` record.)
 
 If the domain has `CAA` records, one of them has to allow Let's Encrypt to issue wildcard certificates:
 `0 issuewild "letsencrypt.org"`.
 
-## 3. Access to the DNS API (OVH)
+## 3. Access to your DNS provider's API
 
 To prove that the domain is yours, TinyPKI adds a `TXT` record to it for a moment, now and with every renewal. It needs an API key for that.
+How to get one depends on your provider. Follow the section of yours, and come back with two things: the lines for the file
+`dns-credentials.env`, and the value of `TINYPKI_DNS_PROVIDER`.
 
-1. Open this address, with your domain instead of `example.com` in all three places, and sign in. For an account at OVH Canada, the
-   host is `ca.api.ovh.com` and the path `/createToken/`.
-   ```
-   https://auth.eu.ovhcloud.com/api/createToken?POST=/domain/zone/example.com/record&POST=/domain/zone/example.com/refresh&DELETE=/domain/zone/example.com/record/*
-   ```
-2. The form should list exactly these rights; add them if it doesn't:
-
-   | Method | Path |
-   |---|---|
-   | `POST` | `/domain/zone/example.com/record` |
-   | `POST` | `/domain/zone/example.com/refresh` |
-   | `DELETE` | `/domain/zone/example.com/record/*` |
-3. Choose **unlimited** validity: otherwise the renewal fails once the key has expired. If your server has a fixed address, allow only
-   that one.
-4. Keep the three values that it shows for the next step.
-
-> [!NOTE]
-> OVH can't limit a key to one name in a zone, so whoever has it can change all records of `example.com`. If that's too much, see
-> [A zone only for the challenge](#a-zone-only-for-the-challenge).
+| Your DNS provider | What to do |
+|---|---|
+| Amazon Route 53 | [Amazon Route 53](dns-providers.md#amazon-route-53) |
+| Cloudflare | [Cloudflare](dns-providers.md#cloudflare) |
+| DigitalOcean | [DigitalOcean](dns-providers.md#digitalocean) |
+| Gandi | [Gandi](dns-providers.md#gandi) |
+| Hetzner | [Hetzner](dns-providers.md#hetzner) |
+| OVH | [OVH](dns-providers.md#ovh) |
+| any other one | [Another provider](dns-providers.md#another-provider): more than a hundred are supported |
+| one without an API | [A zone only for the challenge](dns-providers.md#a-zone-only-for-the-challenge) |
 
 ## 4. Configuration
 
@@ -85,15 +76,9 @@ curl -O https://raw.githubusercontent.com/tinypki/tinypki/v5.1.0/compose.yml
 install -m 600 /dev/null dns-credentials.env
 ```
 
-Put the API key into `dns-credentials.env`, without quotes:
-```
-OVH_ENDPOINT=ovh-eu
-OVH_APPLICATION_KEY=...
-OVH_APPLICATION_SECRET=...
-OVH_CONSUMER_KEY=...
-```
+Put the lines from [your provider's section](#3-access-to-your-dns-providers-api) into `dns-credentials.env`, with your key and without quotes.
 
-And this into a new file `.env`:
+And this into a new file `.env`, with your provider's code in the last line:
 ```
 TINYPKI_VERSION=5.1.0
 TINYPKI_CA_NAME=Example Ltd
@@ -103,7 +88,7 @@ COMPOSE_PROFILES=dns-01
 TINYPKI_PUBLIC_ACME=https://acme-staging-v02.api.letsencrypt.org/directory
 TINYPKI_PUBLIC_ACME_CHALLENGE=dns-01
 TINYPKI_WILDCARD_DOMAIN=gw.example.com
-TINYPKI_DNS_PROVIDER=ovh
+TINYPKI_DNS_PROVIDER=<code of your provider>
 ```
 
 * `TINYPKI_CA_NAME` is shown in certificates and **can't be changed later**. The hostname is a part of every certificate too, so
@@ -189,41 +174,13 @@ OAuth 2.0). That's optional and off by default: see [Identity providers](setup-g
 * **Invite a second administrator**, or note how to [regain access](setup-guide.md#panel-users): certificates expire, and nobody reminds you.
 * Read [Updating](setup-guide.md#updating) before you change `TINYPKI_VERSION`, and the [Security Guide](security-guidelines.md).
 
-## Other DNS providers
-
-Only two things change: `TINYPKI_DNS_PROVIDER` in `.env`, and the variables in `dns-credentials.env`. TinyPKI uses
-[lego](https://go-acme.github.io/lego/dns/), which supports more than a hundred providers; its page for yours has the code, the variables and
-the permissions that the key needs. For example:
-
-| Provider | `TINYPKI_DNS_PROVIDER` | `dns-credentials.env` | Where to get it |
-|---|---|---|---|
-| Cloudflare | `cloudflare` | `CF_DNS_API_TOKEN` | an API token with the permissions Zone / DNS / Edit and Zone / Zone / Read, only for this zone. Leave the record `*.gw` at "DNS only": Cloudflare's proxy would break mTLS |
-| Hetzner | `hetzner` | `HETZNER_API_TOKEN` | an API token with read and write access, of the project in the Hetzner Console that has the zone |
-| Amazon Route 53 | `route53` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_HOSTED_ZONE_ID` | an IAM user with the policy from [lego's page](https://go-acme.github.io/lego/dns/route53/), limited to the zone |
-| Gandi | `gandiv5` | `GANDIV5_PERSONAL_ACCESS_TOKEN` | a personal access token that may manage the domain's records |
-| DigitalOcean | `digitalocean` | `DO_AUTH_TOKEN` | a personal access token that may manage domains |
-
-The key must not expire, or you have to replace it in time: the certificates are renewed about every two months. After changing
-`dns-credentials.env`, run `docker compose up -d --force-recreate wildcard`.
-
-### A zone only for the challenge
-
-If your provider has no API, or its keys allow too much, let another zone answer for the challenge. Take a domain that is used for nothing
-else, for example `example-acme.net`, at any provider from lego's list, and add one record to `example.com` by hand:
-
-| Name | Type | Value |
-|---|---|---|
-| `_acme-challenge.gw` | `CNAME` | `gw.example-acme.net.` |
-
-Then use the provider and the key of `example-acme.net`. lego follows the record, and nobody with this key can change `example.com`.
-
 ## If it doesn't work
 
 | | |
 |---|---|
 | `docker compose up` says that `dns-credentials.env` doesn't exist | create it next to `compose.yml`, see [Configuration](#4-configuration) |
-| The log of `wildcard` says that the API refused the request (OVH: e.g. `This call has not been granted` or `This application key is invalid`) | the key is mistyped, lacks one of the rights, is for another zone, has expired, or doesn't allow the server's address |
-| It waits for the propagation of the record and gives up | the provider's DNS servers are slow. Allow more time in `dns-credentials.env`, e.g. `OVH_PROPAGATION_TIMEOUT=300`; other providers have a variable like it |
+| The log of `wildcard` says that the API refused the request | the key is mistyped, lacks one of the rights, is for another zone, has expired, or doesn't allow the server's address |
+| It waits for the propagation of the record and gives up | the provider's DNS servers are slow. Allow more time in `dns-credentials.env`, with the variable that ends with `_PROPAGATION_TIMEOUT` on [lego's page](https://go-acme.github.io/lego/dns/) for your provider, in seconds |
 | The browser still warns about the portal | it has the test certificate: did you set `TINYPKI_PUBLIC_ACME=letsencrypt` and run `docker compose up -d`? |
 | The portal doesn't open at all | `docker compose logs caddy-portal` says what it's waiting for. Otherwise check the `A` record, the firewall and port 8443 |
 | A published service doesn't open | "Not published" in the panel says why, or `docker compose logs gateway` |
