@@ -705,7 +705,12 @@ asyncio.run(main())
                      "X_Real_IP", "X-Client-IP", "True-Client-IP", "X-Original-URL", "X-Rewrite-URL", "X-Remote-User", "X-WebAuth-User",
                      "X-Auth-Request-Email", "X-User", "X-User-Email", "X-Username", "X-Email", "X-Auth-User", "Http-Remote-User",
                      "Tailscale-User-Login", "Cf-Access-Authenticated-User-Email", "X-Goog-Authenticated-User-Email",
-                     "X-SSL-Client-Verify", "SSL-Client-Cert", "Client-Cert", "X-Scheme", "Proxy"]
+                     "X-SSL-Client-Verify", "SSL-Client-Cert", "Client-Cert", "X-Scheme", "Proxy", "X-Authenticated-User",
+                     "X-Auth-Email", "X-Auth-Name", "X-Auth-Groups", "X-Auth-Roles", "X-Groups", "X-Proxy-User", "X-Vouch-User",
+                     "X-Pomerium-Claim-Email", "X-Token-User-Email", "X-Token-Subject", "X-Consumer-Username",
+                     "X-Credential-Identifier", "X-MS-Client-Principal-Name", "X-Amzn-Oidc-Identity", "X-Goog-Iap-Jwt-Assertion",
+                     "X-ClientCert", "X-Client-Verify", "X-Client-DN", "X-Client-S-DN", "X-Client-I-DN", "X-Client-CN",
+                     "X-Client-Subject", "X-Client-Issuer", "X-Client-Serial", "X-Client-Fingerprint", "X-TLS-Client-Cert"]
         got = self.service.json("POST", "/api/x?a=%2F&b=1", cert=self.janusz, body={"a": 1}, headers=spoofed)
         check((got["method"], got["path"], got["body"]) == ("POST", "/api/x?a=%2F&b=1", '{"a": 1}'), f"{got}")
         seen = {k: v for k, v in got["headers"].items() if k.startswith("remote") or "tinypki" in k}
@@ -998,6 +1003,23 @@ asyncio.run(main())
         check(code_of(self.admin("PUT", "admins/tinyadmin/role", 400, role="OPERATOR")) == "LAST_ADMIN", "last administrator")
         inv = self.invite("operators", **named("olga"))
         check(inv["grants_role"] == "OPERATOR", f"{inv}")
+
+        # a name can't become an operator's while an ordinary certificate with it is being issued
+        def set_status(status: str) -> None:
+            self.dc("exec", "-T", "db", "psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "tinypki", "-c",
+                    f"UPDATE tinyinvitation SET status = '{status}' WHERE id = {ordinary['id']}")
+
+        both = {"subject_mode": "DEFAULT", "req_default": {"subject_common_name": "", "subject_alt_names": ["email:race@e2e.test"]}}
+        ordinary = self.invite("guests", **to_email("race@e2e.test"))
+        token = self.https.json("POST", "/public/api/redeem/init", body={"redeem_code": ordinary["redeem_code"]})["token"]
+        set_status("LOCKED")
+        check("being issued" in self.invite("operators", expect=409, **both)["error"]["message"], "issued at the same time")
+        set_status("OPENED")
+        promoted = self.invite("operators", **both)
+        # and the other way round
+        self.https.json("POST", "/public/api/redeem/client-side", expect=500,
+                        body={"token": token, "csr": open(new_csr(self.workdir, "race", "/", "email:race@e2e.test")[1]).read()})
+        self.admin("DELETE", f"invitations/{promoted['id']}", 204)
         check("another role" in self.invite("admin", expect=409, **named("olga"))["error"]["message"], "other role")
         self.olga = redeem_client_side(self.https, self.workdir, inv["redeem_code"], "olga", "/CN=olga", "DNS:olga")
         check(self.https.json("GET", "/api/me", cert=self.olga)["role"] == "OPERATOR", "role")

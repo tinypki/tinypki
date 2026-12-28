@@ -71,9 +71,37 @@
 		request_header -X-Goog-Authenticated-User*
 		request_header -Cf-Access-*
 		request_header -Tailscale-*
+		request_header -X-Authenticated*
+		{# not X-Auth-*: programs send tokens of their own in X-Auth-Token and X-Auth-Key #}
+		request_header -X-Auth-Email*
+		request_header -X-Auth-Name*
+		request_header -X-Auth-Group*
+		request_header -X-Auth-Role*
+		request_header -X-Groups
+		request_header -X-Proxy-User*
+		request_header -X-Vouch*
+		request_header -X-Pomerium*
+		request_header -X-Token-User*
+		request_header -X-Token-Subject*
+		request_header -X-Consumer*
+		request_header -X-Credential*
+		request_header -X-MS-Client-Principal*
+		request_header -X-Amzn-Oidc*
+		request_header -X-Goog-Iap*
 		{# the client's certificate #}
 		request_header -Client-Cert*
 		request_header -X-Client-Cert*
+		request_header -X-ClientCert*
+		request_header -X-Client-Verify*
+		request_header -X-Client-DN*
+		request_header -X-Client-S-DN*
+		request_header -X-Client-I-DN*
+		request_header -X-Client-CN*
+		request_header -X-Client-Subject*
+		request_header -X-Client-Issuer*
+		request_header -X-Client-Serial*
+		request_header -X-Client-Fingerprint*
+		request_header -X-TLS-Client*
 		request_header -X-SSL*
 		request_header -SSL-Client*
 		request_header -X-ARR-ClientCert

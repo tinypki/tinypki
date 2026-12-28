@@ -24,7 +24,7 @@ from ..config import REQUIRE_CODE
 from ..dbmodels.tinypki import Account, TinyInvitation, KeygenFlow, InvitationStatus
 from ..indexer import indexer
 from ..internal.atrest_key import create_atrest_jwk
-from ..internal.invitation_logic import allowed_validity, check_invitation_names
+from ..internal.invitation_logic import allowed_validity, check_invitation_names, check_not_panel_user
 from ..internal.issue_pkcs12 import make_pkcs12
 from ..internal.provisioner_store import decrypt_provisioner
 from ..internal.self_service import check_not_blocked
@@ -162,6 +162,7 @@ async def _issue(session: Session, invitation: TinyInvitation, csr: CSR) -> Sign
 
     # again, because the names may have become somebody's since the invitation was created
     await check_invitation_names(session, invitation.subject_common_name, invitation.subject_alt_names, invitation.grants_role)
+    check_not_panel_user(session, invitation)
 
     not_after = invitation.not_after
 

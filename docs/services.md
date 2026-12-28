@@ -48,7 +48,7 @@ container's name, for example `http://grafana:3000`:
 ```yaml
 services:
   gateway:
-    networks: [edge, extranet, monitoring]
+    networks: [edge, gateway-dmz, monitoring]
 networks:
   monitoring:
     external: true

@@ -6,6 +6,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, and_, or_, select, col
 
+from ..dbmodels.index import Certificate
 from ..dbmodels.tinypki import AdminRole, TinyInvitation, TinyBlueprint, InvitationStatus
 from ..internal.admins import admin_certificates, invitation_identities, invitation_names, find_admin, add_admin, \
     forget_unused_admin, list_serials, sign_in_provisioners
@@ -13,6 +14,7 @@ from ..internal.reserved_names import is_reserved
 from ..internal.duration import parse_duration
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.san_utils import canonical_san
+from ..internal.self_service import lock
 from ..internal.step_ca_config import X509_DEFAULTS
 from ..internal.redeem_helpers import make_redeem_code, hash_redeem_code
 from ..internal.util import make_submit_nonce, utc_now
@@ -22,6 +24,8 @@ from ..stepapi.provisioner import get_provisioner_record
 # Upper bound of a Common Name in RFC 5280 (ub-common-name). It means characters, but cryptography, which makes the CSRs, counts
 # bytes, of which letters outside of ASCII have more than one
 MAX_COMMON_NAME = 64
+# An invitation may expire while its certificate is being issued, which never takes this long
+ISSUING_TIME = datetime.timedelta(minutes=5)
 
 
 async def check_invitation_names(session: Session, cn: Optional[str], sans: list[str],
@@ -49,6 +53,26 @@ async def check_invitation_names(session: Session, cn: Optional[str], sans: list
     return identities
 
 
+def check_not_panel_user(session: Session, invitation: TinyInvitation) -> None:
+    """
+    The last check before a certificate that gives no access to the panel is issued: whether its name has become a panel user's.
+
+    The invitation is LOCKED already. Whoever is making the name a panel user's at the same time holds the lock: either they are done
+    when this gets it, and are found here, or they get it later, and find the invitation (_check_no_certificates).
+    """
+    if invitation.grants_role:
+        return
+
+    names = invitation_names(invitation.subject_common_name, invitation.subject_alt_names)
+    lock(session, "names")
+    is_taken = find_admin(session, names)
+    # gives the lock back
+    session.commit()
+
+    if is_taken:
+        raise TinyPKIError(400, TinyPKIErrorReason.NAME_IS_ADMIN)
+
+
 async def prepare_invitation(
         session: Session,
         blueprint: TinyBlueprint,
@@ -73,7 +97,12 @@ async def prepare_invitation(
     identities = await check_invitation_names(session, cn, sans, blueprint.grants_role)
 
     if blueprint.grants_role:
-        _check_panel_user(session, blueprint, identities[0])
+        if blueprint.provisioner_name not in sign_in_provisioners(session):
+            raise TinyPKIError(400, TinyPKIErrorReason.PROVISIONER_WITHOUT_SIGN_IN)
+
+        if _check_panel_user(session, blueprint.grants_role, identities[0]):
+            # nobody by this name is an administrator now, so an older invitation is one of an administrator removed since
+            cancel_admin_invitations(session, identities[0], utc_now())
 
     await _check_duration(blueprint.provisioner_name, not_after)
 
@@ -93,27 +122,41 @@ async def prepare_invitation(
     ), redeem_code
 
 
-def _check_panel_user(session: Session, blueprint: TinyBlueprint, identity: str) -> None:
-    """Whether an invitation can make this identity a user of the panel."""
-    if blueprint.provisioner_name not in sign_in_provisioners(session):
-        raise TinyPKIError(400, TinyPKIErrorReason.PROVISIONER_WITHOUT_SIGN_IN)
-
+def _check_panel_user(session: Session, role: AdminRole, identity: str) -> bool:
+    """Refuses an identity that an invitation can't make a user of the panel. Returns whether it would be a new one."""
     if user := find_admin(session, [identity]):
-        if user.role is not blueprint.grants_role:
+        if user.role is not role:
             raise TinyPKIError(409, TinyPKIErrorReason.PANEL_ROLE_DIFFERS)
 
-        return
+        return False
 
+    _check_no_certificates(session, identity)
+    return True
+
+
+def _check_no_certificates(session: Session, identity: str) -> None:
     # Certificates are administrators by their name alone. Ones issued before the name became an administrator's
     # (to someone else, or to an administrator removed since) must not turn into administrator certificates.
     now = utc_now()
 
+    # Also one that is being issued at this moment, or was a moment ago and isn't in the index yet. This has to be looked up first:
+    # one that gets into the index in the meantime is found below
+    under_way = session.exec(select(TinyInvitation).where(
+        col(TinyInvitation.grants_role).is_(None),
+        or_(col(TinyInvitation.status) == InvitationStatus.LOCKED,
+            and_(col(TinyInvitation.status) == InvitationStatus.ISSUED,
+                 col(TinyInvitation.serial_no).not_in(
+                     select(Certificate.serial_no).where(col(Certificate.provisioner_name).is_not(None))))),
+        TinyInvitation.expires_at > now - ISSUING_TIME)).all()
+
+    if any(identity in invitation_identities(i.subject_alt_names) for i in under_way):
+        raise TinyPKIError(409, TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES,
+                           "A certificate with this name is being issued at the moment, and would become an administrator "
+                           "certificate. Try again in a few seconds.")
+
     if existing := admin_certificates(session, identity, now):
         raise TinyPKIError(409, TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES,
                            f"{TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES.value} {list_serials(existing)}")
-
-    # nobody by this name is an administrator now, so an older invitation is one of an administrator removed since
-    cancel_admin_invitations(session, identity, now)
 
 
 async def allowed_validity(provisioner_name: str) -> tuple[str, str]:
@@ -138,16 +181,25 @@ async def _check_duration(provisioner_name: str, not_after: str) -> None:
 def add_invitation(session: Session, invitation: TinyInvitation) -> None:
     """If it gives access to the panel, its identity (its first DNS or e-mail SAN) is registered as a panel user."""
     try:
+        if invitation.grants_role:
+            identity = invitation_identities(invitation.subject_alt_names)[0]
+            # Again, and until the commit no certificate with this name can get past check_not_panel_user()
+            lock(session, "names")
+            session.expire_all()
+            _check_panel_user(session, invitation.grants_role, identity)
+            add_admin(session, identity, invitation.grants_role, invitation.created_by)
+
         session.add(invitation)
         session.commit()
         session.refresh(invitation)
+    except TinyPKIError:
+        # gives the lock back at once: the panel's sessions are only closed later, and the next request could be waiting for it
+        session.rollback()
+        raise
     except IntegrityError as e:
         if isinstance(e.orig, psycopg2.errors.UniqueViolation):
             raise TinyPKIError(400, TinyPKIErrorReason.INVITATION_ALREADY_CREATED)
         raise
-
-    if invitation.grants_role:
-        add_admin(session, invitation_identities(invitation.subject_alt_names)[0], invitation.grants_role, invitation.created_by)
 
 
 def cancel_admin_invitations(session: Session, identity: str, now: datetime.datetime) -> list[int]:

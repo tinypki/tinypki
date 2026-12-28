@@ -85,18 +85,12 @@ def list_admins(session: Session) -> list[TinyAdmin]:
     return list(session.exec(select(TinyAdmin).order_by(col(TinyAdmin.created_at))).all())
 
 
-def add_admin(session: Session, identity: str, role: AdminRole, created_by: Optional[str]) -> TinyAdmin:
+def add_admin(session: Session, identity: str, role: AdminRole, created_by: Optional[str]) -> None:
+    """Unless it's a panel user already. The caller commits."""
     identity = normalize_identity(identity)
-    admin = session.get(TinyAdmin, identity)
 
-    if admin:
-        return admin
-
-    admin = TinyAdmin(identity=identity, role=role, created_by=created_by)
-    session.add(admin)
-    session.commit()
-    session.refresh(admin)
-    return admin
+    if not session.get(TinyAdmin, identity):
+        session.add(TinyAdmin(identity=identity, role=role, created_by=created_by))
 
 
 def get_removable_admin(session: Session, identity: str, now: datetime) -> TinyAdmin:
