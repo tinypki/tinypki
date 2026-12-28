@@ -89,8 +89,8 @@ These are the promises. If you find a way around one of them, please [report it]
 what was added to Caddy's image, compare the image's configuration with the repository, and Caddy with the official image:
 
 ```
-docker run --rm --entrypoint cat ghcr.io/tinypki/tinypki-gateway:5.1.0 /etc/caddy/Caddyfile
-docker run --rm --entrypoint sha256sum ghcr.io/tinypki/tinypki-gateway:5.1.0 /usr/bin/caddy
+docker run --rm --entrypoint cat ghcr.io/tinypki/tinypki-gateway:5.2.0 /etc/caddy/Caddyfile
+docker run --rm --entrypoint sha256sum ghcr.io/tinypki/tinypki-gateway:5.2.0 /usr/bin/caddy
 docker run --rm --entrypoint sha256sum caddy:2.11.9-alpine /usr/bin/caddy
 ```
 
