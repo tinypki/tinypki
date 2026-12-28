@@ -184,5 +184,10 @@ def decide_all(session: Session, facts: Facts) -> list[tuple[Service, Decision]]
             for s in session.exec(select(Service).order_by(Service.name)).all()]
 
 
+def service_address(service: Service) -> str:
+    """As browsers have it in the Host header."""
+    return service.hostname + (f":{TINYPKI_SERVICES_PORT}" if TINYPKI_SERVICES_PORT != 443 else "")
+
+
 def service_url(service: Service) -> str:
-    return f"https://{service.hostname}" + (f":{TINYPKI_SERVICES_PORT}" if TINYPKI_SERVICES_PORT != 443 else "")
+    return f"https://{service_address(service)}"

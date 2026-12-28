@@ -49,7 +49,7 @@
 		#}
 		@foreign expression `(!({method} in ["GET", "HEAD", "OPTIONS"]) || {header.Upgrade} == "websocket") &&
 			({header.Sec-Fetch-Site} != "" ? !({header.Sec-Fetch-Site} in ["same-origin", "none"]) :
-			{header.Origin} != "" && {header.Origin} != "https://" + {hostport})`
+			{header.Origin} != "" && {header.Origin} != "https://{{ address }}")`
 		respond @foreign "This request comes from another website, so it was refused." 403
 		{% endif %}
 		{#
@@ -122,6 +122,8 @@
 		request_header -Front-End-Https
 		{# CGI programs would take it for the setting HTTP_PROXY ("httpoxy") #}
 		request_header -Proxy
+		{# not the client's, who could write anything behind the ":". X-Forwarded-Host is taken from it #}
+		request_header Host {{ address }}
 		forward_auth gateway-dmz:8080 {
 			uri /authorize?hostname={{ hostname }}
 			header_up X-TinyPKI-Proxy "{$PROXY_AUTH_TOKEN} {tls_client_certificate_der_base64}"
@@ -131,11 +133,7 @@
 			copy_headers Remote-User Remote-Name Remote-Email Remote-Groups
 		}
 		reverse_proxy {{ upstream }} {
-			{% if upstream_host %}
-			header_up Host {{ upstream_host }}
-			{% else %}
-			header_up Host {hostport}
-			{% endif %}
+			header_up Host {{ upstream_host or address }}
 			{# an open WebSocket isn't asked about any more, so it has to be opened again after this time #}
 			stream_timeout 1h
 			stream_close_delay 5m

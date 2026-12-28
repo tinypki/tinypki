@@ -737,6 +737,10 @@ asyncio.run(main())
                                                                        "X-Forwarded-Proto": "http"})["headers"]
         check({k for k, v in got.items() if "spoofed" in v} == {k.lower() for k in kept}, f"headers of the client's: {got}")
         check("6.6.6.6" not in got["x-forwarded-for"] and got["x-forwarded-proto"] == "https", f"{got}")
+        # frameworks take the host for links, e.g. to a new password, from here. Caddy only compares what is before the ":"
+        for port in (f"{ACCESS_SERVICES_PORT},evil.test", "evil.test", ",evil.test", "80"):
+            got = self.service.json("GET", "/", cert=self.janusz, headers={"Host": f"{SERVICE_HOST}:{port}"})["headers"]
+            check(got["host"] == got["x-forwarded-host"] == f"{SERVICE_HOST}:{ACCESS_SERVICES_PORT}", f"port {port}: {got}")
         # Over IPv6 all the way. From this machine, Docker always shows its own address, but without IPv6 it would be an IPv4 one
         addresses = [ipaddress.ip_address(c["Gateway"]) for c in json.loads(
             run(["docker", "network", "inspect", f"{ACCESS_PROJECT}_edge"]).stdout)[0]["IPAM"]["Config"]]
@@ -767,6 +771,7 @@ asyncio.run(main())
         got = wait_until(lambda: (lambda h: h if h["host"] == "echo.lan" else None)(
             self.service.json("GET", "/", cert=self.janusz, headers=spoofed)["headers"]), "the new Host header", timeout=60)
         check(not [k for k in got if k.startswith("remote")], f"{got}")
+        check(got["x-forwarded-host"] == f"{SERVICE_HOST}:{ACCESS_SERVICES_PORT}", f"{got}")
 
         def web_socket(cert, lines: str = "Connection: Upgrade\r\nUpgrade: websocket", upgraded_to: str = "websocket") -> tuple[int, bytes]:
             ctx = ssl.create_default_context(cafile=self.https.cafile)

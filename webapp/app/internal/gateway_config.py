@@ -30,6 +30,7 @@ from sqlmodel import Session, select
 
 from .exc import NoDefaultProvisioner
 from .features import DISABLED, Feature
+from .gateway import service_address
 from .server_cert import ensure_server_cert, is_issued_here
 from ..config import LOG_NAME, SERVICES_HSTS, STEPCA_URL, TINYPKI_ADMIN_URL, TINYPKI_GATEWAY_DIR, TINYPKI_PUBLIC_URL, \
     WILDCARD_DOMAIN
@@ -197,6 +198,7 @@ def render_service(service: Service, directory: str) -> str:
 
     return _TEMPLATE.render(
         hostname=service.hostname,
+        address=service_address(service),
         certificate=_certificate_path(service.hostname, directory),
         hsts=SERVICES_HSTS,
         foreign_requests=service.foreign_requests,

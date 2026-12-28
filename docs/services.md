@@ -78,6 +78,7 @@ With `https://` in the internal address, its certificate has to be for the host 
 one in "CA of the internal address". There is no way to skip the check.
 
 Services get the public hostname in the `Host` header. If one only answers under its internal name, enter that as "Host header".
+Both are from the settings, never from the request.
 
 ### Certificates of the hostnames
 
