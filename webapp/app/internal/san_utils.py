@@ -1,4 +1,5 @@
 import ipaddress
+from typing import Optional
 
 from cryptography import x509
 
@@ -31,6 +32,20 @@ def canonical_san(san: str) -> str:
             pass
 
     return san
+
+
+# Upper bound of a Common Name in RFC 5280 (ub-common-name). It means characters, but cryptography, which makes the CSRs, counts
+# bytes, of which letters outside of ASCII have more than one
+MAX_COMMON_NAME = 64
+
+
+def common_name_of(san: str) -> Optional[str]:
+    """
+    The Common Name of a certificate that has only this SAN: the same name. Browsers show the Common Name when they ask which certificate
+    to use, and an empty line without one. Nothing is decided by it. A name that is too long for it is left out.
+    """
+    name = san.partition(":")[2]
+    return name if len(name.encode()) <= MAX_COMMON_NAME else None
 
 
 def _describe_other(general_name: x509.GeneralName) -> str:

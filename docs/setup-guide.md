@@ -484,9 +484,9 @@ docker compose run --rm bootstrap python3 -m app.cli bootstrap
 
 ### Certificate template
 
-Certificates issued through the provisioners `tinypki` and `collaborators` take their subject from the CSR (it may be empty, e.g. for
-invitations in "simple DNS" mode) and their SANs from the invitation. TinyPKI only accepts a CSR whose subject is
-exactly the invitation's Common Name, or empty if it has none: whoever redeems an invitation can't add an
+Certificates issued through the provisioners `tinypki` and `collaborators` take their subject from the CSR and their SANs from the
+invitation. TinyPKI only accepts a CSR whose subject is
+exactly the invitation's Common Name (with only an e-mail address or a DNS name, it's the same as that), or empty if it has none: whoever redeems an invitation can't add an
 organization or anything else. They also carry [the CRL's address](#crl) as the
 CRL distribution point, but only if Step CA's CRL names the same URL as its Issuing Distribution Point
 (in the bundle, `ca` sets it on every start). Otherwise bootstrap prints a
@@ -597,7 +597,7 @@ allow operators to. Change it under "Blueprints", or create more:
 |---|---|
 | Access to this panel | "None" for everybody who isn't a [panel user](#panel-users) |
 | Operators can invite collaborators with it, Available without an invitation | who else can give out certificates: [operators](#panel-users), or collaborators [on their own](#certificates-without-an-invitation) |
-| Subject | whether you enter an e-mail address, a DNS name, or a common name and any alternative names. Access depends on the alternative names, at least one of which is required; the common name is only shown |
+| Subject | whether you enter an e-mail address, a DNS name, or a common name and any alternative names. Access depends on the alternative names, at least one of which is required; the common name is only shown, for example when the browser asks which certificate to use. With an e-mail address or a DNS name, it's the same as that, unless it's longer than 64 characters |
 | Key algorithm | ECDSA P-384 by default. RSA is for programs that don't know it, and ML-DSA is [an experiment](#post-quantum-keys) |
 | Private key | generated in the browser, so that nobody else ever has it, or on the server, for browsers and devices that can't do that |
 | Invitation validity | how long the code can be used |
@@ -782,7 +782,8 @@ A blueprint that is "Available without an invitation" gives certificates to coll
     your `TINYPKI_HOSTNAME` instead of `tinypki.localhost`. The panel suggests it. Without such a domain, usernames with a dot
     are refused, because they could be the name of any host. Usernames that can't be a part of a DNS name, such as ones with `_`,
     `@` or spaces, get no certificate.
-  * The **common name** is only shown, and gives access to nothing of TinyPKI's. Other programs may look at it.
+  * The **common name** is only shown, for example when the browser asks which certificate to use, and gives access to nothing of
+    TinyPKI's. Other programs may look at it. Without one, it's the first alternative name.
 * A name can't be used if it's reserved or a panel user's. An alternative name can't be used either while a valid certificate or a pending
   invitation of somebody else has it. The common name may be the same: nobody verifies it.
 * Data with spaces around them, or with invisible characters, count as none, except in `{name}`: `"staff "` doesn't meet a condition on `staff`.

@@ -416,7 +416,7 @@ class Access(Scenario):
         check(code_of(stranger.redeem("POST", "verify-code", 400, step=own_id, code=right)) == "CODE_EXPIRED", "stranger")
         browser.redeem("POST", "verify-code", 204, step=id_, code=right)
         check(code_of(browser.redeem("POST", "verify-code", 404, step=id_, code=right)) == "OBJECT_NOT_FOUND", "used code")
-        browser.collect(self.workdir, "zoe", "/", "email:zoe@e2e.test", blueprint="it")
+        browser.collect(self.workdir, "zoe", "/CN=zoe@e2e.test", "email:zoe@e2e.test", blueprint="it")
         listed = [a for a in self.admin("GET", "accounts")["accounts"] if a["username"] == "zoe"]
         check([(a["blocked"], a["wrong_codes"]) for a in listed] == [(False, 0)], f"mistyped, then entered correctly: {listed}")
 
@@ -661,7 +661,7 @@ asyncio.run(main())
     @step("services behind the reverse proxy: certificates of bootstrap's blueprint for collaborators")
     def bootstraps_blueprint(self) -> None:
         code = self.invite("collaborators", **to_email("ula@e2e.test"))["redeem_code"]
-        ula = redeem_client_side(self.https, self.workdir, code, "ula", "/", "email:ula@e2e.test")
+        ula = redeem_client_side(self.https, self.workdir, code, "ula", "/CN=ula@e2e.test", "email:ula@e2e.test")
         usage = openssl("x509", "-in", ula[0], "-noout", "-ext", "extendedKeyUsage").splitlines()[1:]
         check([line.strip() for line in usage] == ["TLS Web Client Authentication"], f"only for clients: {usage}")
         check(self.https.json("GET", "/api/me", cert=ula)["role"] is None
@@ -965,7 +965,7 @@ asyncio.run(main())
         # what this browser has proven doesn't count for another one with the same code
         thief = Browser(self.https)
         check(len(thief.redeem("POST", "init", redeem_code=inv["redeem_code"])["steps"]) == 3, "another browser")
-        self.eve = browser.collect(self.workdir, "eve", "/", "email:eve@e2e.test")
+        self.eve = browser.collect(self.workdir, "eve", "/CN=eve@e2e.test", "email:eve@e2e.test")
         check(not thief.redeem("GET", "session")["active"], "redeemed in the meantime")
         listed = {i["id"]: i for i in self.admin("GET", "invitations")["invitations"]}[inv["id"]]
         check((listed["created_by"], listed["account"], listed["verify_phone"], listed["self_service"])
@@ -1032,7 +1032,7 @@ asyncio.run(main())
         promoted = self.invite("operators", **both)
         # and the other way round
         self.https.json("POST", "/public/api/redeem/client-side", expect=500,
-                        body={"token": token, "csr": open(new_csr(self.workdir, "race", "/", "email:race@e2e.test")[1]).read()})
+                        body={"token": token, "csr": open(new_csr(self.workdir, "race", "/CN=race@e2e.test", "email:race@e2e.test")[1]).read()})
         self.admin("DELETE", f"invitations/{promoted['id']}", 204)
         check("another role" in self.invite("admin", expect=409, **named("olga"))["error"]["message"], "other role")
         self.olga = redeem_client_side(self.https, self.workdir, inv["redeem_code"], "olga", "/CN=olga", "DNS:olga")
@@ -1052,7 +1052,7 @@ asyncio.run(main())
         self.invite("admin", self.olga, 403, **named("olga2"))
         self.invite("operators", self.olga, 403, **named("olga2"))
         inv = self.invite("guests", self.olga, **to_email("fay@e2e.test"))
-        fay = redeem_client_side(self.https, self.workdir, inv["redeem_code"], "fay", "/", "email:fay@e2e.test")
+        fay = redeem_client_side(self.https, self.workdir, inv["redeem_code"], "fay", "/CN=fay@e2e.test", "email:fay@e2e.test")
         pending = self.invite("admin", **named("second"))["id"]
         check("panel" in self.admin("DELETE", f"invitations/{pending}", 403, self.olga)["error"]["message"], "panel invitation")
         self.admin("DELETE", f"invitations/{self.invite('guests', self.olga, **to_email('gus@e2e.test'))['id']}", 204, self.olga)
@@ -1241,7 +1241,7 @@ asyncio.run(main())
         refused(Browser(self.https).redeem("GET", "sign-in?provider=SSO", 403))
         check(not half.redeem("GET", "session")["active"], "signed in before")
         refused(half.redeem("POST", "start", 403, blueprint="sso"))
-        refused(self.issue(self.late, self.token, "sw2", "/", "email:sw2@e2e.test", 403))
+        refused(self.issue(self.late, self.token, "sw2", "/CN=sw2@e2e.test", "email:sw2@e2e.test", 403))
         refused(self.admin("POST", "identity-providers/SSO/test", 403))
         refused(self.admin("PUT", "identity-providers/SSO", 403, **OIDC))
         refused(self.admin("PUT", "identity-providers/Hub", 403, **OIDC))
@@ -1271,7 +1271,7 @@ asyncio.run(main())
         refused(self.admin("POST", "identity-providers/Hub/test", 403))
         other = Browser(self.https)
         other.sign_in(employee(3), "SSO")
-        other.collect(self.workdir, "sw3", "/", "email:sw3@e2e.test", blueprint="sso")
+        other.collect(self.workdir, "sw3", "/CN=sw3@e2e.test", "email:sw3@e2e.test", blueprint="sso")
 
     @step("switches: certificates without an invitation")
     def switch_self_service(self) -> None:
@@ -1286,7 +1286,7 @@ asyncio.run(main())
         other = Browser(self.https)
         other.redeem("POST", "init", redeem_code=self.by_hub["redeem_code"])
         check(other.sign_in(gh_user(23, "sw23"))["error"] is None, "signed in")
-        other.collect(self.workdir, "sw23", "/", "email:sw23@e2e.test")
+        other.collect(self.workdir, "sw23", "/CN=sw23@e2e.test", "email:sw23@e2e.test")
 
     @step("switches: invitations")
     def switch_invitations(self) -> None:
@@ -1297,7 +1297,7 @@ asyncio.run(main())
         self.switches("DISABLE_INVITATIONS")
         for code in (unused["redeem_code"], "AAAA-AAAA-AAAA-AAAA-AAAA"):
             refused(Browser(self.https).redeem("POST", "init", 403, redeem_code=code))
-        refused(self.issue(guest, token, "opened", "/", "email:opened@e2e.test", 403))
+        refused(self.issue(guest, token, "opened", "/CN=opened@e2e.test", "email:opened@e2e.test", 403))
         check("turned off" in json.dumps(self.invite("guests", expect=403, **to_email("no@e2e.test"))), "creating")
         self.admin("GET", "invitations")
         self.admin("DELETE", f"invitations/{unused['id']}", 204)
@@ -1305,14 +1305,14 @@ asyncio.run(main())
         check(out.returncode == 1 and "TINYPKI_DISABLE_INVITATIONS" in out.stderr, out.stdout + out.stderr)
         other = Browser(self.https)
         other.sign_in(employee(4), "SSO")
-        other.collect(self.workdir, "sw4", "/", "email:sw4@e2e.test", blueprint="sso")
+        other.collect(self.workdir, "sw4", "/CN=sw4@e2e.test", "email:sw4@e2e.test", blueprint="sso")
 
         self.switches("DISABLE_INVITATIONS", sign_in=())
         # correct requests, or portal-dmz would refuse them first
         sent = {"token": "a.b.c.d.e"}
         step_ = {"step": "0" * 16}
         for method, path, body in (("POST", "init", {"redeem_code": "AAAA-AAAA-AAAA-AAAA-AAAA"}), ("POST", "start", {}),
-                                   ("POST", "client-side", {**sent, "csr": open(new_csr(self.workdir, "off", "/", "DNS:off.test")[1]).read()}),
+                                   ("POST", "client-side", {**sent, "csr": open(new_csr(self.workdir, "off", "/CN=off.test", "DNS:off.test")[1]).read()}),
                                    ("POST", "server-side", sent), ("POST", "send-code", step_),
                                    ("POST", "verify-code", {**step_, "code": "000000"}), ("GET", "sign-in", {}), ("GET", "callback", {})):
             refused(Browser(self.https).redeem(method, path, 403, **body))
@@ -1349,13 +1349,13 @@ asyncio.run(main())
         self.switches("REQUIRE_CODE")
         check(self.admin("GET", "me")["code_required"] is True, "shown in the panel")
         # tokens and invitations from before
-        refused(self.issue(late, token, "sw5", "/", "email:sw5@e2e.test", 403), "STEPS_MISSING")
-        refused(self.issue(guest, guest_token, "plain", "/", "email:plain@e2e.test", 403), "CODE_REQUIRED")
+        refused(self.issue(late, token, "sw5", "/CN=sw5@e2e.test", "email:sw5@e2e.test", 403), "STEPS_MISSING")
+        refused(self.issue(guest, guest_token, "plain", "/CN=plain@e2e.test", "email:plain@e2e.test", 403), "CODE_REQUIRED")
         refused(Browser(self.https).redeem("POST", "init", 403, redeem_code=plain["redeem_code"]), "CODE_REQUIRED")
         for sign_in in ({}, {"sign_in": {"provider": "Hub", "username": "x"}}):
             check("one-time code" in json.dumps(self.invite("guests", expect=403, **to_email("no@e2e.test"), **sign_in)), "no address")
         # the provider vouches for the address, and it still takes a code
-        for user, provider, name, subject in ((employee(6), "SSO", "sw6", "/"), (gh_user(27, "sw27", "staff"), "Hub", "sw27", "/CN=sw27")):
+        for user, provider, name, subject in ((employee(6), "SSO", "sw6", "/CN=sw6@e2e.test"), (gh_user(27, "sw27", "staff"), "Hub", "sw27", "/CN=sw27")):
             browser = Browser(self.https)
             offer = next(o for o in browser.sign_in(user, provider)["offers"])
             check([s["type"] for s in offer["steps"]] == ["EMAIL"], f"{offer}")
@@ -1387,7 +1387,7 @@ asyncio.run(main())
         init = browser.redeem("POST", "init", redeem_code=inv["redeem_code"])
         check(init["token"] is None, "the code of the invitation isn't enough")
         browser.confirm(init["steps"][0], "+48700100200")
-        browser.collect(self.workdir, "coded", "/", "email:coded@e2e.test")
+        browser.collect(self.workdir, "coded", "/CN=coded@e2e.test", "email:coded@e2e.test")
         link = ("exec", "-T", "webapp", "python", "-m", "app.cli", "admin-link", "second")
         out = self.dc(*link, check_rc=False)
         check(out.returncode == 1 and "--email" in out.stderr, out.stdout + out.stderr)

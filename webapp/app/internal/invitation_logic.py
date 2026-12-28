@@ -13,7 +13,7 @@ from ..internal.admins import admin_certificates, invitation_identities, invitat
 from ..internal.reserved_names import is_reserved
 from ..internal.duration import parse_duration
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
-from ..internal.san_utils import canonical_san
+from ..internal.san_utils import MAX_COMMON_NAME, canonical_san
 from ..internal.self_service import lock
 from ..internal.step_ca_config import X509_DEFAULTS
 from ..internal.redeem_helpers import make_redeem_code, hash_redeem_code
@@ -21,9 +21,6 @@ from ..internal.util import make_submit_nonce, utc_now
 from ..stepapi.provisioner import get_provisioner_record
 
 
-# Upper bound of a Common Name in RFC 5280 (ub-common-name). It means characters, but cryptography, which makes the CSRs, counts
-# bytes, of which letters outside of ASCII have more than one
-MAX_COMMON_NAME = 64
 # An invitation may expire while its certificate is being issued, which never takes this long
 ISSUING_TIME = datetime.timedelta(minutes=5)
 

@@ -18,6 +18,7 @@ from sqlmodel import Session, func, or_, select, col
 from .admins import certificates_by_identity, invitation_identities
 from .exc import TinyPKIError, TinyPKIErrorReason
 from .identity import Profile
+from .san_utils import common_name_of
 from .validators import NonEmptyStr, validate_subject_alt_name
 from ..dbmodels.index import Certificate, Revocation
 from ..dbmodels.tinypki import Account, InvitationStatus, TinyInvitation
@@ -87,7 +88,8 @@ class SelfService(BaseModel):
                                 "a certificate, which is the whole world for public ones such as GitHub")
     common_name: Optional[NonEmptyStr] = Field(
         default=None, examples=["{username}"], description="With {id}, {username}, {name} or {email} of the account. Only for "
-                                                           "showing: it gives access to nothing")
+                                                           "showing: it gives access to nothing. null: the first "
+                                                           "alternative name")
     subject_alt_names: list[NonEmptyStr] = Field(
         default=[], examples=[["email:{email}"]],
         description="At least one, with the same data and starting with dns: or email:. A value with a dot can only be used in a "
@@ -141,7 +143,6 @@ class SelfService(BaseModel):
 
             return _PLACEHOLDER.sub(value, template)
 
-        cn = render(self.common_name) if self.common_name else None
         sans = [render(t) for t in self.subject_alt_names]
 
         for template in self.subject_alt_names:
@@ -156,6 +157,8 @@ class SelfService(BaseModel):
             sans = [validate_subject_alt_name(s) for s in sans]
         except ValueError as e:
             raise TinyPKIError(400, TinyPKIErrorReason.NOT_ELIGIBLE, f"Your account's data can't be used in a certificate: {e}.")
+
+        cn = render(self.common_name) if self.common_name else common_name_of(sans[0])
 
         if any("*" in n for n in [cn or "", *sans]):
             raise TinyPKIError(400, TinyPKIErrorReason.NOT_ELIGIBLE, "Your account's data can't be used in a certificate: \"*\".")

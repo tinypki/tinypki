@@ -47,6 +47,9 @@ def test_names():
     chosen = settings("email:{email}", "dns:{username}.users.example.com", common_name="{name}")
     assert chosen.names(profile()) == ("Janusz", ["email:janusz@example.com", "dns:janusz.users.example.com"])
     # with a dot only where the end is fixed
+    # only to be shown: without one of its own, the certificate would be an empty line in the browser's list
+    assert settings().names(profile()) == ("janusz@example.com", ["email:janusz@example.com"])
+    assert settings().names(profile(email="a" * 60 + "@example.com"))[0] is None
     assert chosen.names(profile(username="a.b"))[1][1] == "dns:a.b.users.example.com"
 
 

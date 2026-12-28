@@ -91,7 +91,7 @@ class Rotation(Scenario):
         self.new = redeem_client_side(self.https, self.workdir, code, "new", "/CN=tinyadmin", "DNS:tinyadmin")
         code = self.https.json("POST", "/api/invitations/collaborators", cert=self.new, body={
             "subject_mode": "SIMPLE_EMAIL", "req_simple_email": {"name": "ula@e2e.test"}})["redeem_code"]
-        ula = redeem_client_side(self.https, self.workdir, code, "ula", "/", "email:ula@e2e.test")
+        ula = redeem_client_side(self.https, self.workdir, code, "ula", "/CN=ula@e2e.test", "email:ula@e2e.test")
         check("Intermediate CA 2" in openssl("x509", "-in", self.new[0], "-noout", "-issuer"), "the new CA")
         check(crl_path(self.new[0]) == crl_path(ula[0]) != crl_path(self.old[0]), f"addresses: {crl_path(self.new[0])}")
         check((self.signs_in(self.new), self.verify(self.new), self.verify(ula)) == (True, "OK", "OK"), self.verify(self.new))

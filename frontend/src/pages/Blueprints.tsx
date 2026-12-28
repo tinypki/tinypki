@@ -116,7 +116,7 @@ function SelfServiceFields() {
                 </Form.List>
             </Form.Item>
             <Form.Item name={["self_service", "common_name"]} label="Common name (CN)"
-                       extra="From the account: {username}, {email}, {name} or {id}. Only shown to people and programs, and gives access to nothing. Nobody verifies it, and several people can have the same.">
+                       extra="From the account: {username}, {email}, {name} or {id}. Only shown to people and programs, and gives access to nothing. Nobody verifies it, and several people can have the same. If empty, it's the first alternative name.">
                 <Input placeholder="{username}" autoComplete="off"/>
             </Form.Item>
             <Form.Item name={["self_service", "subject_alt_names"]} label="Alternative names"

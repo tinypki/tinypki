@@ -17,6 +17,7 @@ from ..internal.features import Feature, check_code_required, check_provider_ena
 from ..internal.invitation_logic import add_invitation, delete_invitation, get_deletable_invitation, prepare_invitation
 from ..internal.messages import email_configured, sms_configured
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
+from ..internal.san_utils import common_name_of
 from ..internal.validators import DNSNameStr, Duration, EmailStr, NonEmptyStr, PhoneNumber, SubjectAltName
 
 router = APIRouter()
@@ -95,9 +96,11 @@ class InvitationCreateRequest(BaseModel):
         """The Common Name and the SANs."""
         match self.subject_mode:
             case SubjectMode.SIMPLE_DNS if self.req_simple_dns:
-                return None, [f"dns:{self.req_simple_dns.name}"]
+                san = f"dns:{self.req_simple_dns.name}"
+                return common_name_of(san), [san]
             case SubjectMode.SIMPLE_EMAIL if self.req_simple_email:
-                return None, [f"email:{self.req_simple_email.name}"]
+                san = f"email:{self.req_simple_email.name}"
+                return common_name_of(san), [san]
             case SubjectMode.DEFAULT if self.req_default:
                 return self.req_default.subject_common_name.strip() or None, self.req_default.subject_alt_names
 
@@ -106,7 +109,7 @@ class InvitationCreateRequest(BaseModel):
 
 class InvitationCreateResponse(BaseModel):
     id: int = Field(examples=[42])
-    subject_common_name: Optional[str] = Field(examples=[None])
+    subject_common_name: Optional[str] = Field(examples=["janusz@example.com"])
     subject_alt_names: list[str] = Field(examples=[["email:janusz@example.com"]])
     grants_role: Optional[AdminRole] = Field(examples=[None])
     redeem_code: str = Field(examples=[REDEEM_CODE], description="For the invited person; can't be read again")
@@ -137,7 +140,7 @@ class InvitationOut(BaseModel):
 
     blueprint_name: str = Field(examples=["employees"])
 
-    subject_common_name: Optional[str] = Field(examples=[None])
+    subject_common_name: Optional[str] = Field(examples=["janusz@example.com"])
     subject_alt_names: List[str] = Field(examples=[["email:janusz@example.com"]])
     not_after: str = Field(examples=["1y"], description="How long the certificate is valid after it's issued")
     grants_role: Optional[AdminRole] = Field(

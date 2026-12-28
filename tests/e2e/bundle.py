@@ -777,6 +777,14 @@ for right, tables in (("SELECT", READS), ("INSERT", ADDS)):
         self.dc("exec", "-T", "ca", "sh", "-c", ISSUE_WITH_ADMIN, "sh", "a.lan")
         check(self.dc("exec", "-T", "ca", "sh", "-c", ISSUE_WITH_ADMIN, "sh", "a.example", check_rc=False).returncode != 0,
               "names outside the policy must be refused")
+        # an e-mail address is the Common Name too, which a policy for addresses has to accept
+        self.ca("PUT", "/policy", x509={"allow": {"dns": required, "emails": ["@e2e.test"]}})
+        self.https.json("POST", "/api/blueprints", cert=self.adm, expect=201, body={
+            "name": "addresses", "provisioner_name": "tinypki", "subject_mode": "SIMPLE_EMAIL", "keygen_flow": "CLIENT_SIDE"})
+        inv = self.https.json("POST", "/api/invitations/addresses", cert=self.adm, body={
+            "subject_mode": "SIMPLE_EMAIL", "req_simple_email": {"name": "paula@e2e.test"}})
+        paula = redeem_client_side(self.https, self.workdir, inv["redeem_code"], "paula", "/CN=paula@e2e.test", "email:paula@e2e.test")
+        check(openssl("x509", "-in", paula[0], "-noout", "-subject").strip() == "subject=CN=paula@e2e.test", "shown by browsers")
         self.ca("DELETE", "/policy", 204)
         self.dc("exec", "-T", "ca", "sh", "-c", ISSUE_WITH_ADMIN, "sh", "a.example")
 
