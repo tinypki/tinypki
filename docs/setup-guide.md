@@ -417,7 +417,7 @@ scanner will show similar ones. Such a list says less about the security of an i
 | `tinypki-gateway`, `tinypki-caddy-portal`, `tinypki-caddy-http`, `tinypki-caddy-admin` | the official Caddy image, each with a configuration and a small program that starts Caddy and uses only Go's standard library |
 | `tinypki-wildcard` | the official lego image, with a small program of the same kind that starts lego |
 | `tinypki-frontend` | the official Caddy image, with the panel's files |
-| `tinypki-ca` | Smallstep's official Step CA image, with a tool for moving its old databases, built from Smallstep's source code |
+| `tinypki-ca` | Smallstep's official Step CA image, with a small program that prepares and starts Step CA and uses only Go's standard library, and a tool for moving old databases, built from Smallstep's source code |
 | `tinypki-portal-dmz` | nothing but TinyPKI's own program, which uses only Go's standard library |
 | `tinypki-gateway-dmz` | the same, with one library: `github.com/lib/pq`, which connects to PostgreSQL |
 

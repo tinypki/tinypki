@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Everything that can be checked without starting TinyPKI, in Docker: the linter, the type checker and the unit tests of the webapp,
-the tests of portal-dmz, gateway-dmz and the programs that start the reverse proxies, the compose files and the shell scripts. The
-frontend is checked when its image is built.
+the tests of portal-dmz, gateway-dmz and the programs that start the reverse proxies and Step CA, the compose files and the shell
+scripts. The frontend is checked when its image is built.
 
     python3 tests/checks.py             # all of them, at the same time
     python3 tests/checks.py pytest      # only one; what follows is passed on, e.g. -k redeem
@@ -33,11 +33,11 @@ def checks() -> dict[str, list[str]]:
         "mypy": in_docker(IMAGE, "mypy", "app"),
         "pytest": in_docker(IMAGE, "pytest", "tests", "../tests/static"),
         **{name: in_docker(GO, *go, options=("-w", f"/repo/{name}")) for name in ("portal-dmz", "caddy")},
+        "tinypki-ca": in_docker(GO, *go, options=("-w", "/repo/images/tinypki-ca")),
         # the only one with a dependency, which is downloaded; go.sum says which one it has to be
         "gateway-dmz": in_docker(GO, *go, options=("-w", "/repo/gateway-dmz", "-e", "GOPATH=/tmp/go"), network="bridge"),
-        "shellcheck": in_docker(SHELLCHECK, "--severity=warning", "webapp/entrypoint.sh", "images/tinypki-ca/init.sh",
-                                "images/tinypki-ca/migrate-badger.sh", "postgres/backup.sh", "postgres/restore.sh",
-                                options=("-w", "/repo")),
+        "shellcheck": in_docker(SHELLCHECK, "--severity=warning", "webapp/entrypoint.sh", "postgres/backup.sh",
+                                "postgres/restore.sh", options=("-w", "/repo")),
     }
 
 

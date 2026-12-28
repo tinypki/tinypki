@@ -104,6 +104,12 @@ another one; `main.go` says from top to bottom what happens; and the compose fil
 backups are in `postgres/`, and mounted read-only. The exception is the SQL that creates the databases, so that an installation needs
 only `compose.yml`.
 
+## Step CA's image
+
+`images/tinypki-ca/` has the Go program that starts the Step CA of the official image. `main.go` says from top to bottom what happens on
+every start: it creates the CA if there is none, brings two settings in `ca.json` up to date, and then replaces itself with Step CA.
+It has no dependencies, and is meant to be as easy to read as the ones of the reverse proxies.
+
 ## Dependencies
 
 Everything that gets into the images or runs in CI is pinned by its hash, so that a build uses exactly what the commit says.
@@ -113,7 +119,7 @@ Nothing is updated by itself, security fixes included:
   changing the first one, write the second one with the command at its top. The image can't be built if they don't match.
   The tools of the [checks](#checks) are in `[dependency-groups]` and `webapp/requirements-dev.txt` in the same way.
 * **npm:** `package-lock.json` in `frontend/` and `webapp/swagger-ui/`.
-* **Go:** `portal-dmz/` and `caddy/` have no dependencies, and `gateway-dmz/` has one, the driver for PostgreSQL, pinned by its `go.sum`; `images/tinypki-ca/Dockerfile` names a commit of Step CA's repository, whose `go.sum` pins the rest.
+* **Go:** `portal-dmz/`, `caddy/` and `images/tinypki-ca/` have no dependencies, and `gateway-dmz/` has one, the driver for PostgreSQL, pinned by its `go.sum`; for the tool that moves old databases, `images/tinypki-ca/Dockerfile` names a commit of Step CA's repository, whose `go.sum` pins the rest.
 * **Images:** the digests in the Dockerfiles, compose files and `tests/checks.py`, next to the tags. Change both; the digest of a tag is shown by
   `docker buildx imagetools inspect <image>:<tag>`. It must be the one of the whole list of platforms, which is the first in the output.
 * **Actions:** the commits in `.github/workflows/ci.yml`, with the versions in comments.
@@ -130,7 +136,7 @@ What can be checked without starting TinyPKI, in less than a minute. It only nee
 
 ```
 python3 tests/checks.py                    # everything
-python3 tests/checks.py pytest -k redeem   # or ruff, mypy, portal-dmz, gateway-dmz, caddy, shellcheck; the rest is passed on to it
+python3 tests/checks.py pytest -k redeem   # or ruff, mypy, portal-dmz, gateway-dmz, caddy, tinypki-ca, shellcheck; the rest is passed on to it
 ```
 
 * `ruff` and `mypy`: the linter and the type checker, configured in `webapp/pyproject.toml`.
