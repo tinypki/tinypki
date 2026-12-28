@@ -23,8 +23,8 @@ nor getting a broader understanding of the TinyPKI ecosystem.
    `docker compose up -d` pulls them instead.
 
 All secrets are generated on the first start (the `secrets` service) and kept in the `secrets` volume. Then
-TinyPKI bootstraps itself (the `bootstrap` service): it creates its own JWK provisioner and Step CA admin, the
-blueprint `admin`, and an invitation for the first administrator. Look for the box in the `bootstrap` logs
+TinyPKI bootstraps itself (the `bootstrap` service): it creates its own JWK provisioner and Step CA admin, another
+provisioner for collaborators, the blueprints `admin` and `collaborators`, and an invitation for the first administrator. Look for the box in the `bootstrap` logs
 (`docker compose logs bootstrap`):
 
 ```
@@ -46,5 +46,5 @@ themselves, so there is no need to edit `/etc/hosts`.
    in your browser/system.
 4. Visit https://admin.tinypki.localhost:14443/ for the panel. It has an address of its own, apart from the one where collaborators
    get certificates: see [Panel and extranet](setup-guide.md#panel-and-extranet).
-5. To issue certificates for regular users or devices, create another blueprint first: everyone invited with `admin`
+5. To issue certificates for regular users, invite them with the blueprint `collaborators`: everyone invited with `admin`
    becomes an administrator of the panel. See [Inviting collaborators](setup-guide.md#inviting-collaborators).

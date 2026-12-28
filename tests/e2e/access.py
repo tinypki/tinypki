@@ -658,6 +658,20 @@ asyncio.run(main())
         self.allow()
         check(self.status_of(self.janusz) == 403, "nobody")
 
+    @step("services behind the reverse proxy: certificates of bootstrap's blueprint for collaborators")
+    def bootstraps_blueprint(self) -> None:
+        code = self.invite("collaborators", **to_email("ula@e2e.test"))["redeem_code"]
+        ula = redeem_client_side(self.https, self.workdir, code, "ula", "/", "email:ula@e2e.test")
+        usage = openssl("x509", "-in", ula[0], "-noout", "-ext", "extendedKeyUsage").splitlines()[1:]
+        check([line.strip() for line in usage] == ["TLS Web Client Authentication"], f"only for clients: {usage}")
+        check(self.https.json("GET", "/api/me", cert=ula)["role"] is None
+              and self.https.request("GET", "/api/x509/certs", cert=ula)[0] in (401, 403), "not for the panel")
+        # as the panel suggests it for new services; not without being chosen
+        self.allow(collaborators=["ula@e2e.test", "janusz@staff.test"], provisioners=["collaborators", "tinypki"])
+        check((self.status_of(ula), self.status_of(self.janusz), self.status_of(self.grazyna)) == (200, 200, 403), "both are accepted")
+        self.allow(collaborators=["ula@e2e.test", "janusz@staff.test"])
+        check((self.status_of(ula), self.status_of(self.janusz)) == (403, 200), "only the one for signing in")
+
     @step("a flood of requests to the portal doesn't stop the services")
     def flood_and_services(self) -> None:
         self.allow(groups=["staff"])

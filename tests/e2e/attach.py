@@ -103,8 +103,13 @@ class Attach(Scenario):
 
     @step("bootstrap and sign in through Caddy")
     def bootstrap_and_sign_in(self) -> None:
+        # a name that bootstrap would use
+        run(["docker", "exec", EXT_CA, "step", "ca", "provisioner", "add", "collaborators", "--type", "ACME", "--admin-subject", "step",
+             "--admin-provisioner", "admin", "--admin-password-file", "/run/ca_pw", "--ca-url", "https://localhost:9000",
+             "--root", "/home/step/certs/root_ca.crt"])
         boot = self.dc("--profile", "bootstrap", "run", "--rm", "bootstrap").stdout
-        check("Created provisioner 'tinypki'" in boot and "WARNING" not in boot, boot[-2000:])
+        check("Created provisioner 'tinypki'" in boot and boot.count("WARNING") == 1, boot[-2000:])
+        check("WARNING: Step CA has a provisioner 'collaborators' already" in boot, boot[-2000:])
         check("Replaced the P-256 key" not in boot, "keys of an existing Step CA must stay as they are")
         code = invitation_code(boot)
         self.dc("up", "-d", "--wait", timeout=600)
@@ -115,6 +120,10 @@ class Attach(Scenario):
         check(no_answer(self.https.panel, "/api/admins"), "attach: no certificate")
         certs = self.https.json("GET", "/api/x509/certs?search=existing", cert=self.adm)["result"]["data"]
         check([c["subject_name"] for c in certs] == ["CN=existing.example"], f"existing certs: {certs}")
+        theirs = self.https.json("GET", "/api/step-ca/provisioners/collaborators", cert=self.adm)
+        check((theirs["type"], theirs["registered"]) == ("ACME", False), f"somebody else's provisioner: {theirs}")
+        blueprints = self.https.json("GET", "/api/blueprints", cert=self.adm)["blueprints"]
+        check([b["name"] for b in blueprints] == ["admin"], f"no blueprint without the provisioner: {blueprints}")
         key = self.https.json("GET", "/api/step-ca/provisioners/admin", cert=self.adm)["jwk"]
         check(key["algorithm"] == "EC P-256", f"the existing provisioner's key: {key}")
 

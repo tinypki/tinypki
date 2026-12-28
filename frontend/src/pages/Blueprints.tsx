@@ -17,6 +17,7 @@ import {Page, QueryError} from "../components/Page";
 import {ROLES, RoleTag} from "../components/Tags";
 import {TurnedOffAlerts, useCodeRequired, useTurnedOff} from "../components/TurnedOff";
 import {formatDuration} from "../lib/duration";
+import {suggestedProvisioner} from "../lib/gateway";
 import {
     conditionAttributes, EMAIL_DOMAIN, fromSelfServiceForm, NEW_SELF_SERVICE, type SelfServiceForm, toSelfServiceForm, usernameSan,
 } from "../lib/identityProviders";
@@ -165,7 +166,7 @@ function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSa
 
     const initial = blueprint ?? {
         ...NEW_BLUEPRINT,
-        provisioner_name: (provisioners.find((o) => o.is_default) ?? provisioners[0])?.name,
+        provisioner_name: suggestedProvisioner(provisioners),
         key_algorithm: algorithms[0],
     };
 
@@ -182,7 +183,7 @@ function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSa
                 <Input disabled={!!blueprint} autoComplete="off"/>
             </Form.Item>
             <Form.Item name="provisioner_name" label="Provisioner" rules={[{required: true}]}
-                       extra="For people, use one whose certificate template only allows clients: with the default one, their certificates could pass for servers, too.">
+                       extra="For people, use one whose certificate template only allows clients: with TinyPKI's own, tinypki, their certificates could pass for servers, too. For servers and panel users, choose that one.">
                 <Select options={provisioners.map(({name}) => ({value: name, label: name}))}/>
             </Form.Item>
             <Form.Item name="grants_role" label="Access to this panel" dependencies={["provisioner_name"]}

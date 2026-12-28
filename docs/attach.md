@@ -82,7 +82,8 @@ Put the password of the super admin's JWK provisioner (`admin`, super admin `ste
 docker compose -f compose.attach.yml run --rm bootstrap
 ```
 
-It creates TinyPKI's provisioner `tinypki` and Step CA admin `tinypki-admin` (type `ADMIN`),
+It creates TinyPKI's provisioner `tinypki` and Step CA admin `tinypki-admin` (type `ADMIN`), the provisioner `collaborators`
+[for people](setup-guide.md#a-provisioner-for-people),
 and prints the setup link for the first administrator. The password isn't stored
 anywhere by TinyPKI; delete the file afterwards.
 

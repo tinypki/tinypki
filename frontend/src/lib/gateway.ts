@@ -1,4 +1,4 @@
-import type {AccessRule, Service, ServiceSettings} from "../api/types";
+import type {AccessRule, Provisioner, Service, ServiceSettings} from "../api/types";
 
 export type RuleField = keyof AccessRule;
 
@@ -31,6 +31,22 @@ export const fromRuleForm = ({conditions}: RuleForm): AccessRule =>
 /** E.g. "blueprint employees or guests, and OU IT". */
 export const describeRule = (rule: AccessRule) => FIELD_ORDER.filter((field) => rule[field].length)
     .map((field) => `${RULE_FIELDS[field].short} ${rule[field].join(" or ")}`).join(", and ");
+
+/** The one that bootstrap creates for collaborators: TINYPKI_COLLABORATORS_PROVISIONER in webapp/app/config.py. */
+const COLLABORATORS_PROVISIONER = "collaborators";
+
+/** What a new blueprint starts with. The default provisioner is TinyPKI's own, whose certificates are for servers too. */
+export const suggestedProvisioner = (registered: Provisioner[]) =>
+    (registered.find((o) => o.name === COLLABORATORS_PROVISIONER) ?? registered.find((o) => o.is_default) ?? registered[0])?.name;
+
+/**
+ * What a new service starts with: the provisioners allowed for signing in to the panel, which is what null means, and the one for
+ * collaborators if there is one.
+ */
+export const suggestedAcceptedProvisioners = (registered: Provisioner[]) =>
+    registered.some((o) => o.name === COLLABORATORS_PROVISIONER && !o.allows_sign_in)
+        ? registered.filter((o) => o.allows_sign_in || o.name === COLLABORATORS_PROVISIONER).map((o) => o.name)
+        : null;
 
 const optional = (value?: string | null) => value?.trim() || null;
 

@@ -457,7 +457,10 @@ The password of Step CA's first JWK provisioner (`admin`, whose super admin is `
    (encrypted at rest); Step CA doesn't publish an encrypted copy of it;
 3. create a Step CA admin `tinypki-admin` of type `ADMIN` (not `SUPER_ADMIN`) bound to that provisioner, so that
    TinyPKI can configure Step CA later (see "Configuring Step CA") using short-lived certificates it issues to itself;
-4. create the blueprint `admin`, for administrators, and an invitation for the first administrator (`tinyadmin` by
+4. create the JWK provisioner `collaborators`, whose certificates are only for clients and valid for up to a year, and a blueprint with
+   the same name: see [A provisioner for people](#a-provisioner-for-people). This happens only in the first bootstrap. If Step CA has a
+   provisioner with this name already, it's left as it is, neither of the two is created, and bootstrap prints a warning;
+5. create the blueprint `admin`, for administrators, and an invitation for the first administrator (`tinyadmin` by
    default, see `TINYPKI_BOOTSTRAP_FIRST_ADMIN`).
 
 The `bootstrap` logs (`docker compose logs bootstrap`) then show the setup link and code for the first administrator, as well as the SHA-256 fingerprint
@@ -471,7 +474,7 @@ docker compose run --rm bootstrap python3 -m app.cli bootstrap
 
 ### Certificate template
 
-Certificates issued through the `tinypki` provisioner take their subject from the CSR (it may be empty, e.g. for
+Certificates issued through the provisioners `tinypki` and `collaborators` take their subject from the CSR (it may be empty, e.g. for
 invitations in "simple DNS" mode) and their SANs from the invitation. TinyPKI only accepts a CSR whose subject is
 exactly the invitation's Common Name, or empty if it has none: whoever redeems an invitation can't add an
 organization or anything else. They also carry `TINYPKI_CRL_URL` as the
@@ -549,17 +552,22 @@ signing in, allow one first with
 ### A provisioner for people
 
 Certificates of the provisioner `tinypki` are for clients and servers, because TinyPKI issues the ones of its own addresses through it. A
-collaborator's certificate could therefore pass for the server with the DNS name in it, to whoever trusts your CA. We recommend a provisioner
-of its own for collaborators, whose certificates are only for clients:
+collaborator's certificate could therefore pass for the server with the DNS name in it, to whoever trusts your CA. That's why bootstrap
+creates another one for them, `collaborators`, whose certificates are only for clients:
 
-1. Under "Provisioners", create one of the type JWK, for example `people`, with "Use it in TinyPKI". Set its longest validity to what
-   your blueprints need (it's 24 hours otherwise), and choose "Don't allow renewal".
-2. In its [certificate template](#certificate-templates), choose only "client", and this CA's CRL.
-3. Choose it in the blueprints for collaborators, with or without an invitation. Existing certificates don't change.
-4. [Services](services.md#whose-certificates-count) don't accept it by themselves: choose it under "Accepted provisioners" of each, and keep
-   `tinypki` there as long as certificates from it are in use, or for panel users.
+* Choose it in the blueprints for collaborators, with or without an invitation. The panel suggests it for new ones. Blueprints for servers
+  and for panel users, such as `admin`, need `tinypki`.
+* Don't allow signing in to the panel with it.
+* [Services](services.md#whose-certificates-count) accept it if it's chosen under "Accepted provisioners". The panel does that for new
+  services, together with `tinypki`, for panel users. With the API, name both in `provisioners`.
 
-Don't allow signing in to the panel with it. Leave the blueprint `admin`, and others for panel users, with `tinypki`.
+Both the provisioner and its blueprint are yours to change or delete. Bootstrap doesn't create them again, and only updates the address of
+the CRL in the provisioner's template, unless you wrote the template by hand.
+
+If there is none, for example because TinyPKI uses [an existing provisioner](#using-an-existing-jwk-provisioner-instead), create it
+under "Provisioners": of the type JWK, with "Use it in TinyPKI", "Don't allow renewal" and a longest validity that is enough for your
+blueprints (it's 24 hours otherwise). In its [certificate template](#certificate-templates), choose only "client", and this CA's CRL. With
+the name `collaborators`, the panel suggests it too.
 
 ### An expired certificate in the browser
 
@@ -571,7 +579,9 @@ the browser after installing the new one, and delete the expired one.
 ## Inviting collaborators
 
 An invitation is a code that a person or a device exchanges for a certificate. It's based on a *blueprint*, which says what the
-certificates are like. The one called `admin` is only for administrators, so create another one under "Blueprints" first:
+certificates are like. The one called `admin` is only for administrators. For everybody else, there is `collaborators`: for an e-mail
+address, without access to the panel, valid for a year, with a key generated in the browser. Only administrators can use it until you
+allow operators to. Change it under "Blueprints", or create more:
 
 | Setting | |
 |---|---|
@@ -581,7 +591,7 @@ certificates are like. The one called `admin` is only for administrators, so cre
 | Key algorithm | ECDSA P-384 by default. RSA is for programs that don't know it, and ML-DSA is [an experiment](#post-quantum-keys) |
 | Private key | generated in the browser, so that nobody else ever has it, or on the server, for browsers and devices that can't do that |
 | Invitation validity | how long the code can be used |
-| Default certificate validity | how long the certificate works; it can be changed for each invitation, up to the provisioner's limit (2 years for `tinypki`) |
+| Default certificate validity | how long the certificate works; it can be changed for each invitation, up to the provisioner's limit (1 year for `collaborators`, 2 years for `tinypki`) |
 
 Then choose the blueprint under "Invitations", enter the names, and give the person the link and the code. Whoever has the code can use
 it, once, so send it in a way that you trust, or [require more than the code](#verifying-invited-collaborators). At the end the person

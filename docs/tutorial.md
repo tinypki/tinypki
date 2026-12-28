@@ -158,12 +158,12 @@ If you have a VPN to the server, the panel can listen there instead, which is mo
 
 In the panel:
 
-1. **Blueprints** → create `employees`, with the subject "E-mail" and no access to the panel. The existing one, `admin`, makes everybody an
-   administrator.
-2. **Access groups** → create `staff`, with the condition "Blueprint" and the value `employees`.
+1. **Blueprints** → there are two. `collaborators` is for everybody who uses your services: its certificates are for an e-mail address, and
+   give no access to the panel. `admin` makes everybody an administrator.
+2. **Access groups** → create `staff`, with the condition "Blueprint" and the value `collaborators`.
 3. **Services** → "Publish service": the hostname `wiki.gw.example.com`, the address at which the server reaches it, e.g.
    `http://10.0.0.5:3000`, and the group `staff`. DNS and the certificate are there already.
-4. **Invitations** → invite somebody with the blueprint `employees`, and send them the link and the code.
+4. **Invitations** → invite somebody with the blueprint `collaborators`, and send them the link and the code.
 
 They import their certificate as you did, without the root certificate, and open `https://wiki.gw.example.com`. Without a certificate,
 the connection just fails.

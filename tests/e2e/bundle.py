@@ -82,6 +82,7 @@ class Bundle(Scenario):
         check("Created provisioner 'tinypki'" in boot and "WARNING" not in boot, boot[-2000:])
         check("Replaced the P-256 key of provisioner 'admin'" in boot, boot[-2000:])
         check("Created blueprint 'admin' for administrators" in boot, boot[-2000:])
+        check("Created provisioner 'collaborators'" in boot and "Created blueprint 'collaborators'" in boot, boot[-2000:])
         self.admin_code = invitation_code(boot)
         fingerprint = re.search(r"root fingerprint \(SHA-256\): ([0-9a-f]{64})", boot).group(1)
         self.https.wait_ready("Caddy to serve TinyPKI")
@@ -424,7 +425,8 @@ for right, tables in (("SELECT", READS), ("INSERT", ADDS)):
         check(empty["result"]["count"] == 0 and empty["pages"]["cursor"] is None, f"empty search: {empty}")
 
         provisioners = self.https.json("GET", "/api/provisioners", cert=self.adm)["provisioners"]
-        check([(p["name"], p["is_default"]) for p in provisioners] == [("tinypki", True)], f"{provisioners}")
+        check([(p["name"], p["is_default"]) for p in provisioners] == [("collaborators", False), ("tinypki", True)], f"{provisioners}")
+        check([p["allows_sign_in"] for p in provisioners] == [False, True], f"{provisioners}")
         check(set(provisioners[0]) == {"name", "is_default", "allows_sign_in", "registered_at"}, "keys must not be exposed")
         self.https.json("POST", "/api/provisioners", cert=self.adm, expect=400, body={"name": "admin", "password": "wrong"})
         self.ca_password = self.dc("exec", "-T", "ca", "cat", "/run/secrets/ca/password").stdout.strip()
@@ -435,10 +437,10 @@ for right, tables in (("SELECT", READS), ("INSERT", ADDS)):
         # without the default provisioner, another one becomes the default: revoking needs one
         self.https.json("POST", "/api/provisioners", cert=self.adm, expect=201, body={**self.admin_jwk, "make_default": True})
         defaults = {p["name"]: p["is_default"] for p in self.https.json("GET", "/api/provisioners", cert=self.adm)["provisioners"]}
-        check(defaults == {"admin": True, "tinypki": False}, f"new default: {defaults}")
+        check(defaults == {"admin": True, "collaborators": False, "tinypki": False}, f"new default: {defaults}")
         self.https.json("DELETE", "/api/provisioners/admin", cert=self.adm, expect=204)
         defaults = {p["name"]: p["is_default"] for p in self.https.json("GET", "/api/provisioners", cert=self.adm)["provisioners"]}
-        check(defaults == {"tinypki": True}, f"default after removing the default one: {defaults}")
+        check(defaults == {"collaborators": False, "tinypki": True}, f"default after removing the default one: {defaults}")
         # nobody could sign in any more
         self.https.json("DELETE", "/api/provisioners/tinypki", cert=self.adm, expect=409)
 
@@ -447,7 +449,10 @@ for right, tables in (("SELECT", READS), ("INSERT", ADDS)):
         check(algorithms[0] == "ECDSA/P-384/SHA-384", f"default algorithm: {algorithms}")
         blueprints = self.https.json("GET", "/api/blueprints", cert=self.adm)["blueprints"]
         check([(b["name"], b["grants_role"], b["key_algorithm"], b["not_after"]) for b in blueprints]
-              == [("admin", "ADMIN", algorithms[0], "1y")], f"bootstrap's blueprint: {blueprints}")
+              == [("admin", "ADMIN", algorithms[0], "1y"), ("collaborators", None, algorithms[0], "1y")], f"bootstrap's blueprints: {blueprints}")
+        check(blueprints[1] | {"provisioner_name": "collaborators", "subject_mode": "SIMPLE_EMAIL", "keygen_flow": "CLIENT_SIDE",
+                               "invitation_validity": "7d", "available_to_operators": False, "self_service": None, "spread_expiry": True}
+              == blueprints[1], f"for collaborators: {blueprints[1]}")
         own = self.https.json("GET", "/api/step-ca/provisioners/tinypki", cert=self.adm)
         check(own["max_duration"] == "17520h", f"longest validity: {own['max_duration']}")
         users = self.https.json("POST", "/api/blueprints", cert=self.adm, expect=201, body={
@@ -639,6 +644,9 @@ for right, tables in (("SELECT", READS), ("INSERT", ADDS)):
         own = self.ca("GET", "/provisioners/tinypki")
         check(own["x509_simple"] == {**default, "crl_url": crl_url}, f"bootstrap's template: {own}")
         check(own["required_usages"] == ["server", "client"], f"required usages: {own}")
+        theirs = self.ca("GET", "/provisioners/collaborators")
+        check(theirs["x509_simple"] == {**default, "usages": ["client"], "crl_url": crl_url}, f"collaborators' template: {theirs}")
+        check((theirs["max_duration"], theirs["claims"]["disable_renewal"], theirs["registered"]) == ("8760h", True, True), f"{theirs}")
 
         # TinyPKI needs its own provisioner for signing in; other parts of the CSR's subject give way to fixed ones
         own_path, keep = "/provisioners/tinypki", {"name": "tinypki", "claims": own["claims"]}
@@ -707,6 +715,48 @@ for right, tables in (("SELECT", READS), ("INSERT", ADDS)):
 
     def step_admins(self) -> dict:
         return {a["subject"]: a for a in self.ca("GET", "/admins")["admins"]}
+
+    @step("bootstrap again: what it repairs, and what it leaves to the administrators")
+    def bootstrap_again(self) -> None:
+        def bootstrap() -> str:
+            return self.dc("run", "--rm", "--no-deps", "-T", "bootstrap", "python3", "-m", "app.cli", "bootstrap").stdout
+
+        def sql(query: str) -> None:
+            self.dc("exec", "-T", "db", "psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "tinypki", "-c", query)
+
+        path, blueprint = "/provisioners/collaborators", "/api/blueprints/collaborators"
+        created = self.ca("GET", path)
+        simple = {**created["x509_simple"], "organization": "Ours"}
+        claims = {**created["claims"], "x509": {**created["claims"]["x509"], "max": "1000h"}}
+        self.ca("PUT", path, name="collaborators", claims=claims, x509_simple={**simple, "crl_url": None})
+        self.https.json("DELETE", blueprint, cert=self.adm, expect=204)
+        boot = bootstrap()
+        check("Updated the CRL distribution point of provisioner 'collaborators'" in boot and "WARNING" not in boot, boot[-2000:])
+        changed = self.ca("GET", path)
+        check((changed["x509_simple"], changed["claims"], changed["jwk"]) == (simple, claims, created["jwk"]), f"only the CRL: {changed}")
+        self.https.json("GET", "/api/me", cert=self.adm)
+        names = [b["name"] for b in self.https.json("GET", "/api/blueprints", cert=self.adm)["blueprints"]]
+        check("collaborators" not in names, f"deleted: {names}")
+        check("collaborators" not in bootstrap(), "nothing is left to update")
+        written = {"template": '{"subject": {{ toJson .Subject }}, "sans": {{ toJson .SANs }}}', "data": ""}
+        self.ca("PUT", path, name="collaborators", claims=claims, x509_template=written)
+        check("collaborators" not in bootstrap() and self.ca("GET", path)["x509_template"] == written, "a template written by hand")
+
+        # interrupted for the first time, once before Step CA had the provisioner and once before there was a blueprint
+        for in_step_ca in (False, True):
+            sql("UPDATE setting SET value = (value::jsonb - 'completed_at')::json WHERE key = 'bootstrap'")
+            if in_step_ca:
+                self.https.json("DELETE", blueprint, cert=self.adm, expect=204)
+            else:
+                self.dc("exec", "-T", "ca", "step", "ca", "provisioner", "remove", "collaborators", "--admin-subject", "step",
+                        "--admin-provisioner", "admin", "--admin-password-file", "/run/secrets/ca/password", "--ca-url",
+                        "https://localhost:9000", "--root", "/home/step/certs/root_ca.crt")
+            boot = bootstrap()
+            check(("Created provisioner 'collaborators'" in boot) != in_step_ca and "Created blueprint 'collaborators'" in boot
+                  and "WARNING" not in boot and "First administrator" not in boot, boot[-2000:])
+            repaired = self.ca("GET", path)
+            check([repaired[k] for k in ("x509_simple", "claims", "jwk", "registered")]
+                  == [created[k] for k in ("x509_simple", "claims", "jwk", "registered")], f"as at first: {repaired}")
 
     @step("name policy and Step CA's administrators")
     def name_policy_and_step_ca_administrators(self) -> None:
@@ -1089,7 +1139,7 @@ print(json.dumps([token(age) for age in (0, 14 * 60, 17 * 60, -300)]))
             return self.https.json("PUT", f"/api/provisioners/{name}/sign-in", cert=self.adm, body={"allowed": value}, expect=expect)
 
         self.https.json("POST", "/api/provisioners", cert=self.adm, expect=201, body=self.admin_jwk)
-        check(allowed() == {"tinypki": True, "admin": False, "p384": False}, f"allowed: {allowed()}")
+        check(allowed() == {"tinypki": True, "admin": False, "collaborators": False, "p384": False}, f"allowed: {allowed()}")
         first = impostor("impostor1")
         check(me(first) == (401, "CLIENT_CERT_FOREIGN_PROVISIONER"), f"registered provisioner: {me(first)}")
         check(allow("tinypki", False, 409)["error"]["code"] == "LAST_SIGN_IN_PROVISIONER", "last one")
@@ -1120,7 +1170,7 @@ print(json.dumps([token(age) for age in (0, 14 * 60, 17 * 60, -300)]))
         check("WARNING" in out and serial_of(second[0]) in out and me(second)[0] == 200, f"allow-sign-in: {out}")
 
         allow("admin", False)
-        check(allowed() == {"tinypki": True, "admin": False, "p384": False}, f"allowed at the end: {allowed()}")
+        check(allowed() == {"tinypki": True, "admin": False, "collaborators": False, "p384": False}, f"allowed at the end: {allowed()}")
         self.https.json("DELETE", "/api/provisioners/admin", cert=self.adm, expect=204)
         self.https.json("POST", "/api/x509/revoke", cert=self.adm, body={"serial_no": serial_of(second[0]), "reason": "superseded"})
 

@@ -6,12 +6,12 @@ import {
 import {useState} from "react";
 import {Link} from "react-router";
 
-import {useAccessGroups, useDeleteService, useSaveService, useServices, useStepProvisioners} from "../api/queries";
+import {useAccessGroups, useDeleteService, useSaveService, useProvisioners, useServices, useStepProvisioners} from "../api/queries";
 import type {Service, ServiceSettings} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
 import {Page, QueryError} from "../components/Page";
 import {TurnedOffAlerts, useTurnedOff} from "../components/TurnedOff";
-import {settingsOf, toServiceSettings} from "../lib/gateway";
+import {settingsOf, suggestedAcceptedProvisioners, toServiceSettings} from "../lib/gateway";
 
 type FormValues = ServiceSettings & { name: string };
 
@@ -24,6 +24,7 @@ function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () 
     const {message} = App.useApp();
     const {data: groups} = useAccessGroups();
     const {data: provisioners} = useStepProvisioners();
+    const {data: registered, isPending} = useProvisioners();
     const save = useSaveService();
     const [form] = Form.useForm<FormValues>();
     const upstream = Form.useWatch("upstream", form);
@@ -49,9 +50,14 @@ function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () 
         }
     };
 
+    // the form keeps the values that it starts with
+    if (!service && isPending) {
+        return null;
+    }
+
     return (
         <Form<FormValues> form={form} layout="vertical" onFinish={() => submit(form.getFieldsValue(true) as FormValues)}
-                          initialValues={service ? {name: service.name, ...settingsOf(service)} : NEW_SERVICE}>
+                          initialValues={service ? {name: service.name, ...settingsOf(service)} : {...NEW_SERVICE, provisioners: suggestedAcceptedProvisioners(registered ?? [])}}>
             <Form.Item name="name" label="Name" rules={[{required: true, whitespace: true}]}
                        extra="Collaborators see it in the list of their services.">
                 <Input disabled={!!service} autoComplete="off" placeholder="Grafana"/>

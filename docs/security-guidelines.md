@@ -49,7 +49,7 @@
    * In conditions, use what can't pass to somebody else, such as the [id of a GitHub organization](setup-guide.md#github) and
      not its name.
    * Issue collaborators' certificates through [a provisioner of their own](setup-guide.md#a-provisioner-for-people) that only allows
-     clients. With `tinypki`, they could pass for servers, too.
+     clients, such as `collaborators`, which bootstrap creates. With `tinypki`, they could pass for servers, too.
 
    Revoke certificates when collaborators leave, and review regularly who has access:
    [Offboarding and access reviews](setup-guide.md#offboarding-and-access-reviews).

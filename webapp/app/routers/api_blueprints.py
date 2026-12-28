@@ -118,12 +118,12 @@ class BlueprintCreateRequest(BlueprintUpdateRequest):
 
 _EXAMPLES: dict[str, tuple[str, dict]] = {
     "regular": ("Certificates for employees", {
-        "provisioner_name": "tinypki", "not_before": "-1m", "not_after": "1y", "invitation_validity": "7d",
+        "provisioner_name": "collaborators", "not_before": "-1m", "not_after": "1y", "invitation_validity": "7d",
         "key_algorithm": DEFAULT_KEY_ALGORITHM, "keygen_flow": "CLIENT_SIDE", "subject_mode": "SIMPLE_EMAIL",
         "available_to_operators": True,
         "expiry_webhook": {"url": "https://chat.example.com/hooks/abc", "before": ["30d", "7d"]}}),
     "github": ("Certificates for members of an organization on GitHub, without invitations", {
-        "provisioner_name": "tinypki", "not_after": "30d", "self_service": {
+        "provisioner_name": "collaborators", "not_after": "30d", "self_service": {
             "provider": "GitHub", "common_name": "{username}", "subject_alt_names": ["email:{email}"],
             "conditions": [{"attribute": "groups", "operator": "ONE_OF", "values": ["12345678"]}],
             "max_certificates": 3}}),

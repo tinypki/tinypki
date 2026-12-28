@@ -157,6 +157,9 @@ STEPCA_FINGERPRINT = parse_fingerprint("STEPCA_FINGERPRINT")
 TINYPKI_STEP_ADMIN_SUBJECT = "tinypki-admin"
 # JWK provisioner that bootstrap creates for TinyPKI (its key is held only by TinyPKI)
 TINYPKI_MANAGED_PROVISIONER = "tinypki"
+# Another one that it creates, for collaborators' certificates: they are only for clients, and can't sign in to the panel.
+# The panel's forms suggest it by this name too (frontend/src/lib/gateway.ts)
+TINYPKI_COLLABORATORS_PROVISIONER = "collaborators"
 
 # --- TinyPKI ---
 

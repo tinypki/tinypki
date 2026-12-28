@@ -1,11 +1,13 @@
 import {afterEach, describe, expect, it, vi} from "vitest";
 
 import {parseError} from "../api/client";
-import type {Certificate, Invitation} from "../api/types";
+import type {Certificate, Invitation, Provisioner} from "../api/types";
 import {certificateStatus, certificateTitle, fileName, flatten, invitationStatus, pemToDer} from "./certificates";
 import {formatDuration, parseDuration, splitDuration} from "./duration";
 import {EMAIL_DOMAIN, fromSelfServiceForm, PRESETS, toSelfServiceForm, usernameSan} from "./identityProviders";
-import {describeRule, fromRuleForm, toRuleForm, toServiceSettings} from "./gateway";
+import {
+    describeRule, fromRuleForm, suggestedAcceptedProvisioners, suggestedProvisioner, toRuleForm, toServiceSettings,
+} from "./gateway";
 import {generateKeys, generatePKCS12Password, normalizeRedeemCode, parseKeyAlgorithm} from "./redeem";
 import {sanProblem} from "./san";
 import {recall, remember} from "./storage";
@@ -20,6 +22,25 @@ const cert = (fields: Partial<Certificate>) => ({
     serial_no: "123", subject_name: "CN=alice", subject_alt_names: [], revocation: null,
     time_not_before: "2026-01-01T00:00:00", time_not_after: "2027-01-01T00:00:00", ...fields,
 }) as Certificate;
+
+describe("provisioner for collaborators", () => {
+    const provisioner = (name: string, fields: Partial<Provisioner> = {}): Provisioner =>
+        ({name, is_default: false, allows_sign_in: false, registered_at: "2026-01-01T00:00:00Z", ...fields});
+    const own = provisioner("tinypki", {is_default: true, allows_sign_in: true});
+
+    it("is suggested if there is one", () => {
+        const all = [provisioner("acme"), provisioner("collaborators"), own];
+        expect(suggestedProvisioner(all)).toBe("collaborators");
+        expect(suggestedAcceptedProvisioners(all)).toEqual(["collaborators", "tinypki"]);
+    });
+
+    it("isn't without it, or if it needs no exception", () => {
+        expect(suggestedProvisioner([provisioner("other"), own])).toBe("tinypki");
+        expect(suggestedProvisioner([])).toBeUndefined();
+        expect(suggestedAcceptedProvisioners([provisioner("other"), own])).toBeNull();
+        expect(suggestedAcceptedProvisioners([own, provisioner("collaborators", {allows_sign_in: true})])).toBeNull();
+    });
+});
 
 describe("remembered settings", () => {
     afterEach(() => vi.unstubAllGlobals());

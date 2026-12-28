@@ -7,6 +7,8 @@ password once, to:
      key is generated here and stored only in TinyPKI's database (encrypted at rest),
   2. create a Step CA admin (type ADMIN, not SUPER_ADMIN) bound to that provisioner, so that TinyPKI
      can manage provisioners later with short-lived certificates it issues to itself.
+  3. create the JWK provisioner "collaborators", whose certificates are only for clients, and a blueprint with the same name.
+     Only when bootstrapping for the first time: from then on they are the administrators', who may change or delete them.
 With rotate_admin_key (the bundle, whose Step CA is new), the super admin's provisioner first gets a P-384 key,
 encrypted with the same password, instead of the P-256 one that Step CA creates.
 
@@ -27,14 +29,15 @@ import httpx
 import structlog
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
+from jwcrypto.jwk import JWK
 from sqlmodel import Session, select
 
 from .config import (REQUIRE_CODE, STEPCA_URL, TINYPKI_STEP_ADMIN_SUBJECT, TINYPKI_PUBLIC_URL, TINYPKI_MANAGED_PROVISIONER, TINYPKI_CRL_URL,
-                     LOG_NAME)
+                     TINYPKI_COLLABORATORS_PROVISIONER, LOG_NAME)
 from .dbmodels.tinypki import AdminRole, TinyBlueprint, TinyJWKProvisioner, KeygenFlow, SubjectMode
 from .dependencies import engine
 from .internal.admins import sign_in_provisioners
-from .internal.duration import shorter_duration
+from .internal.duration import shorter_duration, to_go_duration
 from .internal.exc import TinyPKIError, TinyPKIErrorReason
 from .internal.features import DISABLED, Feature, check_any_enabled, check_code_required
 from .internal.invitation_logic import add_invitation, prepare_invitation
@@ -43,7 +46,7 @@ from .internal.messages import email_configured, sms_configured
 from .internal.provisioner_store import save_provisioner, load_provisioner
 from .internal.settings import get_setting, set_setting, SETTING_BOOTSTRAP
 from .internal.step_ca_config import generate_key
-from .internal.x509_template import CSR_SUBJECT, crl_idp_urls, render
+from .internal.x509_template import CSR_SUBJECT, crl_idp_urls, recognize, render
 from .stepapi.admin import StepAdminClient, issue_admin_identity, ADMIN_TYPE_ADMIN
 from .stepapi.ca_fingerprint import get_step_ca_root_pem, get_step_ca_verify
 from .stepapi.provisioner import encrypt_jwk, get_provisioner_jwk
@@ -54,6 +57,8 @@ MANAGED_PROVISIONER = TINYPKI_MANAGED_PROVISIONER
 DEFAULT_FIRST_ADMIN = "tinyadmin"
 ADMIN_BLUEPRINT = "admin"
 MAX_ADMIN_VALIDITY = "1y"
+COLLABORATORS = TINYPKI_COLLABORATORS_PROVISIONER  # the provisioner and its blueprint
+MAX_COLLABORATOR_VALIDITY = "1y"
 
 
 class BootstrapError(RuntimeError):
@@ -154,53 +159,132 @@ async def wait_for_stepca(wait_seconds: float) -> None:
         await asyncio.sleep(2)
 
 
-async def _ensure_managed_provisioner(sa: StepAdminClient, opts: BootstrapOptions, result: BootstrapResult) -> dict:
+def _has_key(remote: dict, stored: dict) -> bool:
+    """Whether a provisioner of Step CA has the key that TinyPKI holds."""
+    public = remote.get("details", {}).get("JWK", {}).get("publicKey")
+    return bool(public) and json.loads(base64.b64decode(public)).get("kid") == stored["jwk"]["kid"]
+
+
+async def _create_provisioner(sa: StepAdminClient, name: str, key: JWK, max_duration: str, template: str) -> dict:
+    """Returns the provisioner as TinyPKI stores it."""
+    public = key.export_public(as_dict=True)
+    created = await sa.create_provisioner({
+        "type": "JWK",
+        "name": name,
+        # no encryptedPrivateKey: Step CA publishes it, and nobody but TinyPKI needs the key
+        "details": {"JWK": {"publicKey": _b64(json.dumps(public))}},
+        "claims": _claims(max_duration),
+        "x509Template": {"template": _b64(template)},
+    })
+    return _stored_provisioner(name, key, created.get("id"))
+
+
+def _stored_provisioner(name: str, key: JWK, id_: Optional[str] = None) -> dict:
+    return {"id": id_, "type": "JWK", "name": name, "key": key.export_public(as_dict=True), "jwk": key.export_private(as_dict=True)}
+
+
+async def _ensure_managed_provisioner(sa: StepAdminClient, opts: BootstrapOptions, crl_url: Optional[str],
+                                      result: BootstrapResult) -> dict:
     with Session(engine) as session:
         stored = load_provisioner(session, MANAGED_PROVISIONER)
 
     remote = await sa.get_provisioner(MANAGED_PROVISIONER)
-    template = {"template": _b64(render(CSR_SUBJECT, crl_url=await crl_distribution_point(result)))}
+    template = render(CSR_SUBJECT, crl_url=crl_url)
 
-    if remote and stored and remote.get("details", {}).get("JWK", {}).get("publicKey"):
-        remote_key = json.loads(base64.b64decode(remote["details"]["JWK"]["publicKey"]))
-
-        if remote_key.get("kid") == stored["jwk"]["kid"]:
-            remote["claims"] = _claims(opts.max_duration)
-            remote["x509Template"] = template
-            await sa.update_provisioner(MANAGED_PROVISIONER, remote)
-            result.actions.append(f"Updated provisioner '{MANAGED_PROVISIONER}' (template, durations)")
-            return stored
+    if remote and stored and _has_key(remote, stored):
+        remote["claims"] = _claims(opts.max_duration)
+        remote["x509Template"] = {"template": _b64(template)}
+        await sa.update_provisioner(MANAGED_PROVISIONER, remote)
+        result.actions.append(f"Updated provisioner '{MANAGED_PROVISIONER}' (template, durations)")
+        return stored
 
     if remote:
         # exists in Step CA, but TinyPKI doesn't hold its key (e.g. an earlier bootstrap was interrupted)
         await sa.delete_provisioner(MANAGED_PROVISIONER)
         result.actions.append(f"Deleted provisioner '{MANAGED_PROVISIONER}' whose key TinyPKI didn't hold")
 
-    key = generate_key()
-    public = key.export_public(as_dict=True)
-
-    created = await sa.create_provisioner({
-        "type": "JWK",
-        "name": MANAGED_PROVISIONER,
-        # no encryptedPrivateKey: Step CA publishes it, and nobody but TinyPKI needs the key
-        "details": {"JWK": {"publicKey": _b64(json.dumps(public))}},
-        "claims": _claims(opts.max_duration),
-        "x509Template": template,
-    })
-
-    provisioner = {
-        "id": created.get("id"),
-        "type": "JWK",
-        "name": MANAGED_PROVISIONER,
-        "key": public,
-        "jwk": key.export_private(as_dict=True),
-    }
+    provisioner = await _create_provisioner(sa, MANAGED_PROVISIONER, generate_key(), opts.max_duration, template)
 
     with Session(engine) as session:
         save_provisioner(session, provisioner, make_default=True, replace=True, allows_sign_in=True)
 
     result.actions.append(f"Created provisioner '{MANAGED_PROVISIONER}' (key stored in TinyPKI only)")
     return provisioner
+
+
+async def _create_collaborators(sa: StepAdminClient, opts: BootstrapOptions, crl_url: Optional[str], result: BootstrapResult) -> None:
+    """The provisioner for collaborators and its blueprint. An earlier bootstrap may have been interrupted anywhere in here."""
+    validity = shorter_duration(MAX_COLLABORATOR_VALIDITY, opts.max_duration)
+
+    with Session(engine) as session:
+        stored = load_provisioner(session, COLLABORATORS)
+
+    remote = await sa.get_provisioner(COLLABORATORS)
+
+    if remote and not (stored and _has_key(remote, stored)):
+        # not TinyPKI's own name, so it's somebody's
+        result.warnings.append(
+            f"Step CA has a provisioner '{COLLABORATORS}' already, which was left as it is. To issue collaborators' certificates "
+            "that are only for clients, create another provisioner in the panel, and a blueprint with it.")
+        return
+
+    if not remote:
+        # stored first, so that a provisioner with this key is recognized above
+        key = JWK(**stored["jwk"]) if stored else generate_key()
+
+        with Session(engine) as session:
+            save_provisioner(session, _stored_provisioner(COLLABORATORS, key), make_default=False, replace=True)
+
+        provisioner = await _create_provisioner(sa, COLLABORATORS, key, to_go_duration(validity),
+                                                render(CSR_SUBJECT, usages=["client"], crl_url=crl_url))
+
+        with Session(engine) as session:
+            save_provisioner(session, provisioner, make_default=False, replace=True)
+
+        result.actions.append(f"Created provisioner '{COLLABORATORS}', whose certificates are only for clients "
+                              "(key stored in TinyPKI only)")
+
+    with Session(engine) as session:
+        if session.get(TinyBlueprint, COLLABORATORS):
+            return
+
+        session.add(TinyBlueprint(
+            name=COLLABORATORS,
+            provisioner_name=COLLABORATORS,
+            not_before="-1m",
+            not_after=validity,
+            invitation_validity="7d",
+            key_algorithm=DEFAULT_KEY_ALGORITHM,
+            keygen_flow=KeygenFlow.CLIENT_SIDE,
+            subject_mode=SubjectMode.SIMPLE_EMAIL,
+        ))
+        session.commit()
+
+    result.actions.append(f"Created blueprint '{COLLABORATORS}'")
+
+
+async def _update_collaborators_crl(sa: StepAdminClient, crl_url: Optional[str], result: BootstrapResult) -> None:
+    """Everything else about this provisioner is the administrators' choice, also a template that they wrote or that it's gone."""
+    with Session(engine) as session:
+        stored = load_provisioner(session, COLLABORATORS)
+
+    remote = await sa.get_provisioner(COLLABORATORS) if stored else None
+
+    if not stored or not remote or not _has_key(remote, stored):
+        return
+
+    old = base64.b64decode((remote.get("x509Template") or {}).get("template") or "").decode("utf-8")
+
+    if not (simple := recognize(old)):
+        return
+
+    source, settings = simple
+    new = render(source, **{**settings, "crl_url": crl_url})
+
+    if new != old:
+        remote["x509Template"] = {**remote["x509Template"], "template": _b64(new)}
+        await sa.update_provisioner(COLLABORATORS, remote)
+        result.actions.append(f"Updated the CRL distribution point of provisioner '{COLLABORATORS}'")
 
 
 async def _rotate_admin_key(sa: StepAdminClient, provisioner: dict, opts: BootstrapOptions,
@@ -391,13 +475,19 @@ async def bootstrap(opts: BootstrapOptions) -> BootstrapResult:
             superadmin_provisioner = await get_provisioner_jwk(opts.admin_provisioner, password=opts.admin_password)
             superadmin = StepAdminClient(await issue_admin_identity(superadmin_provisioner, opts.admin_subject))
 
-        provisioner = await _ensure_managed_provisioner(superadmin, opts, result)
+        crl_url = await crl_distribution_point(result)
+        provisioner = await _ensure_managed_provisioner(superadmin, opts, crl_url, result)
         await _ensure_step_admin(superadmin, provisioner, result)
 
         # make sure TinyPKI can act as its own admin from now on
         own = await tinypki_admin_client(provisioner)
         if not await own.get_provisioner(MANAGED_PROVISIONER):
             raise BootstrapError("TinyPKI's own Step CA admin can't read its provisioner.")
+
+        if state.get("completed_at"):
+            await _update_collaborators_crl(own, crl_url, result)
+        else:
+            await _create_collaborators(own, opts, crl_url, result)
 
         provisioner_name = MANAGED_PROVISIONER
     else:
