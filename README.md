@@ -45,8 +45,8 @@ To install it for real use on the Internet, follow the [Tutorial](docs/tutorial.
 certificate. This is the shortest way to a running instance:
 
 ```
-curl -O https://raw.githubusercontent.com/tinypki/tinypki/v5.2.0/compose.yml
-echo "TINYPKI_VERSION=5.2.0" > .env
+curl -O https://raw.githubusercontent.com/tinypki/tinypki/v5.3.0/compose.yml
+echo "TINYPKI_VERSION=5.3.0" > .env
 echo "TINYPKI_HOSTNAME=pki.example.lan" >> .env
 echo "TINYPKI_CA_NAME=Example Ltd" >> .env
 docker compose up -d

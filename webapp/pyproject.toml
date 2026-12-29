@@ -1,6 +1,6 @@
 [project]
 name = "tinypki"
-version = "5.2.0"
+version = "5.3.0"
 authors = [
   {name = "Michał Leszczyński", email = "ml@icedev.pl"},
 ]
