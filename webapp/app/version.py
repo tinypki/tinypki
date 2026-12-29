@@ -1,2 +1,2 @@
 # the same as in pyproject.toml
-VERSION = "5.3.0"
+VERSION = "5.3.1"
