@@ -17,24 +17,6 @@ the bundled one or one that you already have.
 <img width="1600" height="1000" alt="The services page of the TinyPKI panel: internal websites, and who can use them" src="docs/img/services.png" />
 
 ## Description
-### Features:
-* Live index of all X.509 Certificates issued by Step CA;
-* Detailed view for each X.509 Certificate with the ability to revoke it;
-* Invitations - generate a one-time code that other person/device could redeem for a certificate using a simple
-  in-browser key generation and certificate collection process;
-* Additional verification - an invitation can also require a one-time code sent by e-mail or SMS, or signing in with an
-  account at GitHub, Google, Keycloak or any other OpenID Connect or OAuth 2.0 provider (off by default);
-* Self-service - collaborators who sign in with such a provider, and meet the conditions you set, get certificates without an
-  invitation;
-* Administrators and operators - sign in with client certificates issued through TinyPKI; operators only invite collaborators and
-  revoke certificates; revocation takes effect within seconds;
-* Step CA configuration - manage JWK and ACME provisioners, webhooks, the name policy and Step CA's administrators;
-* ACME - servers obtain and renew certificates automatically, once you create an ACME provisioner;
-* Panel and extranet - the panel has a port of its own, which you can keep in your network or VPN; the Internet then only sees where
-  collaborators redeem invitations, behind small programs that check every request, and the services you publish;
-* Services - publish internal websites on the extranet, for chosen collaborators and groups only: access is decided by their
-  certificate, checked with every request;
-* Bootstrap - TinyPKI sets up its own provisioner and Step CA admin and prints a setup link for the first administrator;
 
 All features are available both in the web panel and via the JSON API. The panel (`frontend/`, React and Ant Design) is
 a separate application that uses only the public JSON API served by the backend (`webapp/`, FastAPI).
@@ -54,20 +36,26 @@ docker compose logs bootstrap
 
 The last command prints the setup link and invitation code for the first administrator.
 
-Exposed services:
+Exposed ports:
 
-* (HTTPS 8443) Public portal for obtaining certificates: `https://tinypki.localhost:8443`
-* (HTTPS 14443) Admin-only dashboard: `https://tinypki.localhost:14443`
-* (HTTPS 443) Published services, behind mTLS: `https://<service>.tinypki.localhost`
-* (HTTP 80) Redirects to HTTPS 443 and CRL service
+| Port | Purpose | Address |
+|---|---|---|
+| 8443 (HTTPS) | Public portal for obtaining certificates | `https://tinypki.localhost:8443` |
+| 14443 (HTTPS) | Admin-only dashboard | `https://tinypki.localhost:14443` |
+| 443 (HTTPS) | Published services, behind mTLS | `https://<service>.tinypki.localhost` |
+| 80 (HTTP) | Redirects to HTTPS 443 and CRL service | `http://tinypki.localhost` |
 
 See the [Demo Guide](docs/demo-guide.md) for more details.
 
-> [!IMPORTANT]
-> To install it for real use on the Internet, follow the [Tutorial](docs/tutorial.md): it's the recommended setup, with a public wildcard
-certificate.
+## Production use
 
-### Compatibility
+In the production setup, the gateway can publish any number of services with a single, publicly trusted wildcard certificate from
+Let's Encrypt. The private PKI is then used for client certificates. Each published service is protected with mTLS, and available only
+to the collaborators you give access to it.
+
+See the [Tutorial](docs/tutorial.md) for more details.
+
+## Compatibility
 The following versions were tested for compatibility and are shipped with TinyPKI:
 * Step CA v0.31.0 (2026-12-15); Step CLI v0.31.1 (2026-12-16)
 * Caddy v2.11.9 (2026-11-05)
