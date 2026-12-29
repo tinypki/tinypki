@@ -68,10 +68,9 @@ See the [Demo Guide](docs/demo-guide.md) for more details.
 certificate.
 
 ### Compatibility
-Tested with:
-* Step CA v0.31.0 (26-12-15); Step CLI v0.31.1 (26-12-16)
-
-More recent versions will most likely also work fine.
+The following versions were tested for compatibility and are shipped with TinyPKI:
+* Step CA v0.31.0 (2026-12-15); Step CLI v0.31.1 (2026-12-16)
+* Caddy v2.11.9 (2026-11-05)
 
 ## Documentation
 
