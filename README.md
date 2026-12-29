@@ -53,13 +53,16 @@ docker compose up -d
 docker compose logs bootstrap
 ```
 
-The last command prints the setup link and code for the first administrator. See the [Demo Guide](docs/demo-guide.md)
-for the details.
+The last command prints the setup link and invitation code for the first administrator.
 
-* (HTTPS 8443) Public portal for obtaining certificates for invitations: `https://pki.tinypki.localhost:8443`
+Exposed services:
+
+* (HTTPS 8443) Public portal for obtaining certificates: `https://pki.tinypki.localhost:8443`
 * (HTTPS 14443) Admin-only dashboard: `https://pki.tinypki.localhost:14443`
 * (HTTPS 443) Published services, behind mTLS: `https://<service>.tinypki.localhost`
 * (HTTP 80) Redirects to HTTPS 443 and CRL service
+
+See the [Demo Guide](docs/demo-guide.md) for more details.
 
 > [!IMPORTANT]
 > To install it for real use on the Internet, follow the [Tutorial](docs/tutorial.md): it's the recommended setup, with a public wildcard
