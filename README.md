@@ -16,11 +16,6 @@ the bundled one or one that you already have.
 
 <img width="1600" height="1000" alt="The services page of the TinyPKI panel: internal websites, and who can use them" src="docs/img/services.png" />
 
-## Description
-
-All features are available both in the web panel and via the JSON API. The panel (`frontend/`, React and Ant Design) is
-a separate application that uses only the public JSON API served by the backend (`webapp/`, FastAPI).
-
 ## Quick start
 
 Suitable for trying out TinyPKI locally and experiments:
