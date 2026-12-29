@@ -46,8 +46,7 @@ Suitable for trying out TinyPKI locally and experiments:
 ```
 curl -O https://raw.githubusercontent.com/tinypki/tinypki/v5.3.0/compose.yml
 echo "TINYPKI_VERSION=5.3.0" > .env
-echo "TINYPKI_HOSTNAME=pki.tinypki.localhost" >> .env
-# name shown in certificates ("Example Ltd Root CA")
+echo "TINYPKI_HOSTNAME=tinypki.localhost" >> .env
 echo "TINYPKI_CA_NAME=Example Ltd" >> .env
 docker compose up -d
 docker compose logs bootstrap
@@ -57,8 +56,8 @@ The last command prints the setup link and invitation code for the first adminis
 
 Exposed services:
 
-* (HTTPS 8443) Public portal for obtaining certificates: `https://pki.tinypki.localhost:8443`
-* (HTTPS 14443) Admin-only dashboard: `https://pki.tinypki.localhost:14443`
+* (HTTPS 8443) Public portal for obtaining certificates: `https://tinypki.localhost:8443`
+* (HTTPS 14443) Admin-only dashboard: `https://tinypki.localhost:14443`
 * (HTTPS 443) Published services, behind mTLS: `https://<service>.tinypki.localhost`
 * (HTTP 80) Redirects to HTTPS 443 and CRL service
 
