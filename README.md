@@ -85,3 +85,4 @@ More recent versions will most likely also work fine.
 * [Security Guide](docs/security-guidelines.md) - security-critical information;
 * [Audit Guide](docs/audit.md) - what faces the Internet, and which files to read to check it;
 * [Local Development](docs/local-development.md) - tips for setting up local development;
+* [Dependency Updates](docs/dependency-updates.md) - what to review before updating Caddy or Step CA;
