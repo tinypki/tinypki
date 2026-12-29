@@ -1,4 +1,4 @@
-# TinyPKI
+# TinyPKI Gateway
 
 **Self-hosted mTLS gateway with its own certificate authority.** Publish internal websites on the Internet, and let in only
 collaborators and devices whose certificate you issued. For small businesses and home labs.
