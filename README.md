@@ -41,30 +41,29 @@ a separate application that uses only the public JSON API served by the backend 
 
 ## Quick start
 
-To install it for real use on the Internet, follow the [Tutorial](docs/tutorial.md): it's the recommended setup, with a public wildcard
-certificate. This is the shortest way to a running instance:
+Suitable for trying out TinyPKI locally and experiments:
 
 ```
 curl -O https://raw.githubusercontent.com/tinypki/tinypki/v5.3.0/compose.yml
 echo "TINYPKI_VERSION=5.3.0" > .env
-echo "TINYPKI_HOSTNAME=pki.example.lan" >> .env
+echo "TINYPKI_HOSTNAME=pki.tinypki.localhost" >> .env
+# name shown in certificates ("Example Ltd Root CA")
 echo "TINYPKI_CA_NAME=Example Ltd" >> .env
 docker compose up -d
 docker compose logs bootstrap
 ```
 
-`TINYPKI_CA_NAME` is the name shown in certificates ("Example Ltd Root CA"). Choose it now: it can't be changed
-once the CA exists. It needs Docker Engine 26 and Docker Compose 2.26, or later.
-
-Collaborators get their certificates at `https://pki.example.lan:8443`; published services are on port 443, and port 80 has the
-[CRL](docs/setup-guide.md#crl) and otherwise only redirects. The panel is at `https://pki.example.lan:14443`, only with
-an administrator's certificate. Don't leave it open to the whole Internet: see
-[Who can reach the panel](docs/setup-guide.md#who-can-reach-the-panel).
-
 The last command prints the setup link and code for the first administrator. See the [Demo Guide](docs/demo-guide.md)
-for the details. The images are published to `ghcr.io/tinypki/`. `TINYPKI_VERSION` in `.env` chooses the
-release, which has to be the one that `compose.yml` is from; `edge` follows `master`. See [Updating](docs/setup-guide.md#updating);
-there is no way to update from versions 1 to 3.
+for the details.
+
+* (HTTPS 8443) Public portal for obtaining certificates for invitations: `https://pki.tinypki.localhost:8443`
+* (HTTPS 14443) Admin-only dashboard: `https://pki.tinypki.localhost:14443`
+* (HTTPS 443) Published services, behind mTLS: `https://<service>.tinypki.localhost`
+* (HTTP 80) Redirects to HTTPS 443 and CRL service
+
+> [!IMPORTANT]
+> To install it for real use on the Internet, follow the [Tutorial](docs/tutorial.md): it's the recommended setup, with a public wildcard
+certificate.
 
 ### Compatibility
 Tested with:
