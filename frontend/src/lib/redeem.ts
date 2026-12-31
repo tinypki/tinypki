@@ -20,6 +20,7 @@ interface TinyPKICSR {
         privKeyDERB64: string;
         pkcs12Password: string;
         pkcs12Algorithm: "3des";
+        friendlyName?: string | null;
     }): Promise<string>;
 }
 
@@ -208,6 +209,8 @@ async function redeemClientSide({token, requirements}: RedeemInit): Promise<Issu
         privKeyDERB64,
         pkcs12Password: password,
         pkcs12Algorithm: "3des",
+        // what systems list the certificate as
+        friendlyName: requirements.cn,
     });
 
     return {pkcs12B64, password};
