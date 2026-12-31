@@ -9,7 +9,7 @@ import {
     describeRule, fromRuleForm, HEADER_SETS, suggestedAcceptedProvisioners, suggestedProvisioner, toRuleForm, toServiceSettings,
     withHeaders,
 } from "./gateway";
-import {generateKeys, generatePKCS12Password, normalizeRedeemCode, parseKeyAlgorithm} from "./redeem";
+import {generateKeys, generatePKCS12Password, normalizeRedeemCode, parseKeyAlgorithm, redeem} from "./redeem";
 import {sanProblem} from "./san";
 import {recall, remember} from "./storage";
 import {
@@ -129,6 +129,26 @@ describe("redeeming", () => {
 
     it("generates passwords", () => {
         expect(generatePKCS12Password()).toMatch(/^[a-z0-9]{12}$/);
+    });
+
+    it("puts the name into files made in the browser", async () => {
+        const generatePKCS12 = vi.fn(() => Promise.resolve("p12"));
+        const script = {onload: () => {}};
+        vi.stubGlobal("window", {crypto, TinyPKICSR: {exportKeyDERB64: async () => "key", generateCSR: async () => "csr", generatePKCS12}});
+        vi.stubGlobal("document", {createElement: () => script, head: {append: () => script.onload()}});
+        vi.stubGlobal("fetch", async () => Response.json({certChain: "chain"}));
+
+        for (const cn of ['Jan "Janek" Łoś', null]) {
+            const {password} = await redeem({
+                steps: [], token: "token", pkcs12_password: null,
+                requirements: {keygen_flow: "CLIENT_SIDE", key_algorithm: "ECDSA/P-256/SHA-256", cn, sans: ["dns:a.lan"], not_after: "24h"},
+            });
+            expect(generatePKCS12).toHaveBeenLastCalledWith(expect.objectContaining({
+                certChainPEM: "chain", privKeyDERB64: "key", pkcs12Password: password, friendlyName: cn,
+            }));
+        }
+
+        vi.unstubAllGlobals();
     });
 });
 
