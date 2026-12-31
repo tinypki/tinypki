@@ -26,14 +26,14 @@ At the end you'll have:
 
 | Address | |
 |---|---|
-| `https://pki.gw.example.com:8443/access` | the portal, where collaborators get their certificates |
+| `https://pki.gw.example.com/access` | the portal, where collaborators get their certificates |
 | `https://<service>.gw.example.com` | your internal websites, only for collaborators with a certificate |
 | `https://pki.gw.example.com:14443` | the panel, only for administrators with a certificate |
 
 ## 1. What you need
 
 * A Linux server with [Docker Engine](https://docs.docker.com/engine/install/) 26 and Docker Compose 2.26, or later.
-* Ports 443, 8443 and 80 open to it from the Internet. If it's behind a router, forward them. Port 80 isn't needed for the wildcard
+* Ports 443 and 80 open to it from the Internet. If it's behind a router, forward them. Port 80 isn't needed for the wildcard
   certificate, but for the [CRL](setup-guide.md#crl).
 * Port 14443, for the panel, open to **your own address only**, if your hosting provider has a firewall in front of the server and your
   address is fixed. Otherwise open it to everybody for now; [step 8](#8-before-you-rely-on-it) hides it. `ufw` and `firewalld` on the server
@@ -114,7 +114,7 @@ Then switch to real certificates: in `.env`, set
 ```
 TINYPKI_PUBLIC_ACME=letsencrypt
 ```
-and run `docker compose up -d` again. Once the log shows two new certificates, `https://pki.gw.example.com:8443/access` opens without a
+and run `docker compose up -d` again. Once the log shows two new certificates, `https://pki.gw.example.com/access` opens without a
 warning. From now on, they are renewed automatically.
 
 ## 6. Your administrator certificate
@@ -128,7 +128,7 @@ docker compose logs bootstrap
 2. Import the file as a client certificate: into the system for Chrome, Edge and Safari, or into Firefox itself (Settings → Certificates → Your
    Certificates). The page shows the steps for your system after the download.
 3. The panel's own certificate is from your new CA, so your browser has to trust it. Download
-   `https://pki.gw.example.com:8443/public/api/roots.pem`, compare its fingerprint with the one in the log, and import it as a
+   `https://pki.gw.example.com/public/api/roots.pem`, compare its fingerprint with the one in the log, and import it as a
    trusted authority. Only administrators need this:
    ```
    openssl x509 -in roots.pem -noout -fingerprint -sha256
@@ -185,7 +185,7 @@ OAuth 2.0). That's optional and off by default: see [Identity providers](setup-g
 | The log of `wildcard` says that the API refused the request | the key is mistyped, lacks one of the rights, is for another zone, has expired, or doesn't allow the server's address |
 | It waits for the propagation of the record and gives up | the provider's DNS servers are slow. Allow more time in `dns-credentials.env`, with the variable that ends with `_PROPAGATION_TIMEOUT` on [lego's page](https://go-acme.github.io/lego/dns/) for your provider, in seconds |
 | The browser still warns about the portal | it has the test certificate: did you set `TINYPKI_PUBLIC_ACME=letsencrypt` and run `docker compose up -d`? |
-| The portal doesn't open at all | `docker compose logs caddy-portal` says what it's waiting for. Otherwise check the `A` record, the firewall and port 8443 |
+| The portal doesn't open at all | `docker compose logs caddy-portal` says what it's waiting for, and `docker compose logs sni-router` whether connections get there. Otherwise check the `A` record, the firewall and port 443 |
 | The panel doesn't open | with an error about certificates, restart the browser and choose yours. If nothing answers, check port 14443 in the firewall, and `docker compose logs caddy-admin` |
 | A published service doesn't open | "Not published" in the panel says why, or `docker compose logs gateway` |
 

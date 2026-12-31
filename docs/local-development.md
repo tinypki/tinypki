@@ -97,7 +97,7 @@ condition, one after another; the database's driver is its only dependency.
 
 `caddy/` has the four reverse proxies, an image for each: `admin/`, `portal/`, `gateway/` and `http/` contain the Caddyfile and `main.go`,
 which starts the Caddy of the official image. The steps that they share are in `start/`. Caddy itself is never changed or built here.
-`wildcard/` is no reverse proxy: it starts lego, which obtains certificates for two of them, and it shares the checks of the settings.
+`router/` starts nginx, which shares port 443 between two of them. `wildcard/` is no reverse proxy: it starts lego, which obtains certificates for two of them, and it shares the checks of the settings.
 
 **They have to stay easy to [audit](audit.md)**, for people and for programs: a Caddyfile is complete, even if a few lines are the same in
 another one; `main.go` says from top to bottom what happens; and the compose files only describe the deployment. They contain no scripts: the ones for

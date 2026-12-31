@@ -5,7 +5,7 @@ mock_dns.py.
 import os
 
 from common import (Certificate, Http, ROOT, Scenario, TinyPKI, WILDCARD_ADMIN_PORT, WILDCARD_DOMAIN,
-                    WILDCARD_HOST, WILDCARD_HTTPS_PORT, WILDCARD_HTTP_PORT, WILDCARD_PROJECT, WILDCARD_SERVICES_PORT,
+                    WILDCARD_HOST, WILDCARD_HTTP_PORT, WILDCARD_PROJECT, WILDCARD_SERVICES_PORT,
                     WILDCARD_SERVICE_HOST, check, check_gateway, invitation_code, log, no_answer, openssl, redeem_client_side,
                     redirected, run, server_cert, server_serial, step, wait_until)
 
@@ -43,13 +43,13 @@ class Wildcard(Scenario):
         open(credentials, "w").write("HTTPREQ_ENDPOINT=http://dns-mock:8000\nHTTPREQ_USERNAME=dns\nHTTPREQ_PASSWORD=e2e-dns-secret\n")
         os.chmod(credentials, 0o600)
         super().__init__(args, workdir, WILDCARD_PROJECT, {
-            "TINYPKI_HOSTNAME": WILDCARD_HOST, "TINYPKI_PORTAL_PORT": str(WILDCARD_HTTPS_PORT), "STEPCA_PORT": "19002",
+            "TINYPKI_HOSTNAME": WILDCARD_HOST, "STEPCA_PORT": "19002",
             "TINYPKI_HTTP_PORT": str(WILDCARD_HTTP_PORT), "TINYPKI_ADMIN_PORT": str(WILDCARD_ADMIN_PORT),
             "TINYPKI_SERVICES_PORT": str(WILDCARD_SERVICES_PORT), "TINYPKI_PORTAL_HSTS": "true", "COMPOSE_PROFILES": "dns-01",
             "TINYPKI_PUBLIC_ACME": "https://ca:9000/acme/public/directory", "TINYPKI_PUBLIC_ACME_CHALLENGE": "dns-01",
             "TINYPKI_WILDCARD_DOMAIN": WILDCARD_DOMAIN, "TINYPKI_DNS_PROVIDER": "httpreq",
             "TINYPKI_DNS_CREDENTIALS_FILE": credentials}, override=_OVERRIDE)
-        self.https = TinyPKI(f"https://{WILDCARD_HOST}:{WILDCARD_HTTPS_PORT}", f"https://{WILDCARD_HOST}:{WILDCARD_ADMIN_PORT}")
+        self.https = TinyPKI(f"https://{WILDCARD_HOST}:{WILDCARD_SERVICES_PORT}", f"https://{WILDCARD_HOST}:{WILDCARD_ADMIN_PORT}")
 
     def show_logs(self) -> None:
         for name in ("wildcard", "gateway", "caddy-portal", "ca", "webapp"):
@@ -73,7 +73,7 @@ class Wildcard(Scenario):
         open(root, "w").write(self.dc("exec", "-T", "ca", "cat", "/home/step/certs/root_ca.crt").stdout)
         self.https.cafile = root
         self.https.wait_ready("TinyPKI")
-        names, self.portal_key = names_and_key(WILDCARD_HTTPS_PORT, WILDCARD_HOST)
+        names, self.portal_key = names_and_key(WILDCARD_SERVICES_PORT, WILDCARD_HOST)
         check(names == f"DNS:*.{WILDCARD_DOMAIN}", f"the portal's certificate: {names}")
         self.adm = redeem_client_side(self.https, self.workdir, invitation_code(self.dc.logs("bootstrap")), "wildcard-adm", "/CN=tinyadmin",
                                       "DNS:tinyadmin")
@@ -114,7 +114,7 @@ class Wildcard(Scenario):
 
     @step("a renewed certificate is picked up")
     def renewed_certificate(self) -> None:
-        sites = ((WILDCARD_HTTPS_PORT, WILDCARD_HOST), (WILDCARD_SERVICES_PORT, WILDCARD_SERVICE_HOST))
+        sites = ((WILDCARD_SERVICES_PORT, WILDCARD_HOST), (WILDCARD_SERVICES_PORT, WILDCARD_SERVICE_HOST))
         old = [server_serial(*site) for site in sites]
         self.dc("exec", "-T", "wildcard", "sh", "-c", "rm -r /data/*/certificates")
         self.dc("restart", "-t", "5", "wildcard")

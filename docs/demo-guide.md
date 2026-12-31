@@ -22,7 +22,7 @@ nor getting a broader understanding of the TinyPKI ecosystem.
 2. Look for the box in the output of the last command:
    ```
    First administrator setup link:
-     1. Open https://tinypki.localhost:8443/access
+     1. Open https://tinypki.localhost/access
      2. Enter the code: XXXX-XXXX-XXXX-XXXX-XXXX
    ```
 
@@ -34,7 +34,7 @@ Exposed ports:
 
 | Port | Purpose | Address |
 |---|---|---|
-| 8443 (HTTPS) | Public portal for obtaining certificates | `https://tinypki.localhost:8443` |
+| 443 (HTTPS) | Public portal for obtaining certificates | `https://tinypki.localhost` |
 | 14443 (HTTPS) | Admin-only dashboard | `https://tinypki.localhost:14443` |
 | 443 (HTTPS) | Published services, behind mTLS | `https://<service>.tinypki.localhost` |
 | 80 (HTTP) | Redirects to HTTPS 443 and CRL service | `http://tinypki.localhost` |
@@ -44,11 +44,11 @@ Exposed ports:
 `tinypki.localhost` works only on the machine that runs TinyPKI. Browsers resolve `*.localhost` names to it by
 themselves, so there is no need to edit `/etc/hosts`.
 
-1. Open https://tinypki.localhost:8443/access (accept the certificate warning), enter the code from the logs and
+1. Open https://tinypki.localhost/access (accept the certificate warning), enter the code from the logs and
    follow the steps to obtain your administrator certificate (`CN=tinyadmin`).
 2. Install it as a client certificate in your browser/system. The page shows how after the download.
 3. Optional: to get rid of the certificate warnings, download the root certificate from
-   https://tinypki.localhost:8443/public/api/roots.pem and install it as a trusted CA. Without it, accept the warning at
+   https://tinypki.localhost/public/api/roots.pem and install it as a trusted CA. Without it, accept the warning at
    each of the addresses below.
 4. Visit https://tinypki.localhost:14443/ for the panel, and choose your certificate when the browser asks for it. If it doesn't ask,
    restart the browser. The panel has a port of its own, apart from the one where collaborators
@@ -92,7 +92,7 @@ As an example, spin off an internal [Excalidraw](https://github.com/excalidraw/e
 3. Give them access to the service: under "Services", edit `Excalidraw`, add `janusz@example.com` to "Collaborators", next to `tinyadmin`, and
    save the changes. It has to be the same address as in the invitation.
 4. Now play the collaborator. Because `tinypki.localhost` works only on this machine, do it here: open
-   https://tinypki.localhost:8443/access in a private window, enter the code, and install the certificate as you did with your own.
+   https://tinypki.localhost/access in a private window, enter the code, and install the certificate as you did with your own.
 5. Close all private windows and open a new one, so that the browser asks for a certificate again. Open
    https://draw.tinypki.localhost and choose the certificate of `janusz@example.com`: the whiteboard opens. This certificate gives
    no access to the panel.

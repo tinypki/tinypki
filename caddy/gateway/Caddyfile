@@ -28,6 +28,16 @@
 	}
 	servers {
 		protocols h1 h2
+		# Every connection comes from sni-router, which says first who the client is
+		listener_wrappers {
+			proxy_protocol {
+				fallback_policy require
+			}
+			tls
+		}
+		# Caddy's default with client certificates. Browsers may use a connection for another name in the same certificate, and with a
+		# wildcard one that can be the portal's: this answer (421) makes them open another one
+		strict_sni_host on
 	}
 }
 

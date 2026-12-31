@@ -79,6 +79,9 @@ jobs:
           - image: tinypki-caddy-admin
             context: caddy
             target: admin
+          - image: tinypki-sni-router
+            context: caddy
+            target: router
           - image: tinypki-caddy-portal
             context: caddy
             target: portal

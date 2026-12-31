@@ -19,7 +19,7 @@ x-tinypki-image: &tinypki-image ghcr.io/tinypki/tinypki:${TINYPKI_VERSION:-5}
 
 x-tinypki-env: &tinypki-env
   TINYPKI_SECRET_FILE: /run/secrets/webapp/tinypki_secret
-  TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME:?set TINYPKI_HOSTNAME in .env}:${TINYPKI_PORTAL_PORT:-8443}"
+  TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME:?set TINYPKI_HOSTNAME in .env}:${TINYPKI_SERVICES_PORT:-443}"
   # the panel, which is apart from the extranet; see "Panel and extranet" in docs/setup-guide.md
   TINYPKI_ADMIN_URL: "https://${TINYPKI_ADMIN_HOSTNAME:-${TINYPKI_HOSTNAME:?set TINYPKI_HOSTNAME in .env}}:${TINYPKI_ADMIN_PORT:-14443}"
   # must equal crl.idpURL in Step CA's ca.json
@@ -92,8 +92,8 @@ x-internet-facing: &internet-facing
 # The reverse proxies. Each one runs as a user of its own, which needs no capabilities: this system setting, which only goes for the
 # container, lets it use ports below 1024. The group of those with certificates from TinyPKI is the webapp's (10001), which can
 # read them; the users are also in webapp/app/secrets_util.py. The images are Caddy's official one with a configuration and a
-# program that starts it, see caddy/
-x-caddy: &caddy
+# program that starts it, see caddy/. In front of two of them is nginx (sni-router), which runs in the same way
+x-reverse-proxy: &reverse-proxy
   read_only: true
   restart: unless-stopped
   cap_drop: [ALL]
@@ -199,7 +199,7 @@ services:
   # whole Internet: set TINYPKI_ADMIN_BIND, e.g. to the machine's address in a VPN, or limit the port with a firewall. See "Who can reach
   # the panel" in docs/setup-guide.md. Its configuration is all in this file
   caddy-admin:
-    <<: [*caddy, *internet-facing]
+    <<: [*reverse-proxy, *internet-facing]
     image: ghcr.io/tinypki/tinypki-caddy-admin:${TINYPKI_VERSION:-5}
     user: "10003:10001"
     logging: *logging
@@ -272,7 +272,7 @@ services:
       GATEWAY_DMZ_DATABASE_URL: "${TINYPKI_GATEWAY_DATABASE_URL:?set TINYPKI_GATEWAY_DATABASE_URL in .env}"
       GATEWAY_DMZ_TOKEN_FILE: /run/secrets/gateway-dmz/gateway_token
       # where somebody whose certificate isn't valid gets another one
-      TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME}:${TINYPKI_PORTAL_PORT:-8443}"
+      TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME}:${TINYPKI_SERVICES_PORT:-443}"
       TINYPKI_DISABLE_GATEWAY: "${TINYPKI_DISABLE_GATEWAY:-}"
       # as for portal-dmz
       GOMEMLIMIT: 400MiB
@@ -291,10 +291,24 @@ services:
       webapp:
         condition: service_healthy
 
+  # extranet, for the Internet: port 443, which the portal and the services share. It passes each TLS connection on to one of the two
+  # reverse proxies below, by the hostname that it's for, without decrypting it. It has no secrets and no volumes
+  sni-router:
+    <<: [*reverse-proxy, *internet-facing]
+    image: ghcr.io/tinypki/tinypki-sni-router:${TINYPKI_VERSION:-5}
+    user: "10008:10008"
+    logging: *logging
+    tmpfs: ["/run/nginx:uid=10008,mode=0700"]
+    environment:
+      TINYPKI_HOSTNAME: "${TINYPKI_HOSTNAME}"
+    ports:
+      - "${TINYPKI_SERVICES_BIND:+${TINYPKI_SERVICES_BIND}:}${TINYPKI_SERVICES_PORT:-443}:443"
+    networks: [edge]
+
   # extranet, for the Internet: the portal, where collaborators get certificates, and the CRL. It knows no other hostname, and has a
   # single backend, portal-dmz
   caddy-portal:
-    <<: [*caddy, *internet-facing]
+    <<: [*reverse-proxy, *internet-facing]
     image: ghcr.io/tinypki/tinypki-caddy-portal:${TINYPKI_VERSION:-5}
     user: "10004:10001"
     logging: *logging
@@ -310,8 +324,6 @@ services:
       TINYPKI_PUBLIC_ACME_EMAIL: "${TINYPKI_PUBLIC_ACME_EMAIL:-}"
       TINYPKI_PUBLIC_ACME_CHALLENGE: "${TINYPKI_PUBLIC_ACME_CHALLENGE:-}"
       TINYPKI_WILDCARD_DOMAIN: "${TINYPKI_WILDCARD_DOMAIN:-}"
-    ports:
-      - "${TINYPKI_PORTAL_BIND:+${TINYPKI_PORTAL_BIND}:}${TINYPKI_PORTAL_PORT:-8443}:443"
     networks: [edge, extranet]
     volumes:
       - caddy-portal:/data
@@ -330,7 +342,7 @@ services:
   # extranet, for the Internet: the services published in the panel. Whatever hostname is asked for, the TLS handshake fails
   # without a certificate of the CA. Nothing that users need before they have one belongs here
   gateway:
-    <<: [*caddy, *internet-facing]
+    <<: [*reverse-proxy, *internet-facing]
     image: ghcr.io/tinypki/tinypki-gateway:${TINYPKI_VERSION:-5}
     user: "10005:10001"
     logging: *access-logging
@@ -342,8 +354,6 @@ services:
       TINYPKI_PUBLIC_ACME_EMAIL: "${TINYPKI_PUBLIC_ACME_EMAIL:-}"
       TINYPKI_PUBLIC_ACME_CHALLENGE: "${TINYPKI_PUBLIC_ACME_CHALLENGE:-}"
       TINYPKI_WILDCARD_DOMAIN: "${TINYPKI_WILDCARD_DOMAIN:-}"
-    ports:
-      - "${TINYPKI_SERVICES_BIND:+${TINYPKI_SERVICES_BIND}:}${TINYPKI_SERVICES_PORT:-443}:443"
     networks: [edge, gateway-dmz]
     volumes:
       - gateway:/data
@@ -362,7 +372,7 @@ services:
   # extranet, for the Internet: plain HTTP. It passes a public CA's checks (http-01) to the two reverse proxies above, and
   # redirects everything else. It has no secrets, no volumes, and no connection to anything else
   caddy-http:
-    <<: [*caddy, *internet-facing]
+    <<: [*reverse-proxy, *internet-facing]
     image: ghcr.io/tinypki/tinypki-caddy-http:${TINYPKI_VERSION:-5}
     user: "10006:10006"
     logging: *logging
@@ -410,8 +420,9 @@ secrets:
     file: ${TINYPKI_DNS_CREDENTIALS_FILE:-./dns-credentials.env}
 
 networks:
-  # The reverse proxies that face the Internet, with their published ports. Without IPv6 here, they see everybody who connects over
-  # IPv6 under one private address of Docker's. Not by default: Docker before 27, or on a system without IPv6, can't create it then
+  # What faces the Internet: sni-router and caddy-http, with their published ports, and the two reverse proxies behind sni-router.
+  # Without IPv6 here, they see everybody who connects over IPv6 under one private address of Docker's. Not by default: Docker
+  # before 27, or on a system without IPv6, can't create it then
   edge:
     enable_ipv6: ${TINYPKI_IPV6:-false}
   # the way out for obtaining wildcard certificates, and nothing else

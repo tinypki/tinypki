@@ -267,7 +267,7 @@ affected.
 * **Without a certificate**, or with an expired one or one of another CA: nothing. The TLS handshake fails, and the browser shows
   an error of its own.
   Whoever scans your addresses doesn't learn what the service is, or how to get in. Tell collaborators to get their certificate at
-  `https://TINYPKI_HOSTNAME:8443/access` first, and to restart the browser after installing it: browsers remember that no
+  `https://TINYPKI_HOSTNAME/access` first, and to restart the browser after installing it: browsers remember that no
   certificate was chosen.
 * **With a certificate that gives no access**: a page that says who they are and which service it is.
 

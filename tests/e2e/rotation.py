@@ -5,7 +5,7 @@ has a CRL at an address of its own.
 import os
 import re
 
-from common import (ADMIN_HOST, Certificate, HOST, Http, ROOT, ROTATION_ADMIN_PORT, ROTATION_HTTPS_PORT, ROTATION_HTTP_PORT, ROTATION_PROJECT,
+from common import (ADMIN_HOST, Certificate, HOST, Http, ROOT, ROTATION_ADMIN_PORT, ROTATION_HTTP_PORT, ROTATION_PROJECT,
                     ROTATION_SERVICES_PORT, Scenario, TinyPKI, check, crl_path, invitation_code, log, openssl, redeem_client_side, run,
                     serial_of, step, wait_until)
 
@@ -16,9 +16,9 @@ class Rotation(Scenario):
 
     def __init__(self, args, workdir: str):
         super().__init__(args, workdir, ROTATION_PROJECT, {
-            "TINYPKI_PORTAL_PORT": str(ROTATION_HTTPS_PORT), "STEPCA_PORT": "19003", "TINYPKI_HTTP_PORT": str(ROTATION_HTTP_PORT),
+            "STEPCA_PORT": "19003", "TINYPKI_HTTP_PORT": str(ROTATION_HTTP_PORT),
             "TINYPKI_ADMIN_PORT": str(ROTATION_ADMIN_PORT), "TINYPKI_SERVICES_PORT": str(ROTATION_SERVICES_PORT)}, override="services: {}\n")
-        self.https = TinyPKI(f"https://{HOST}:{ROTATION_HTTPS_PORT}", f"https://{ADMIN_HOST}:{ROTATION_ADMIN_PORT}")
+        self.https = TinyPKI(f"https://{HOST}:{ROTATION_SERVICES_PORT}", f"https://{ADMIN_HOST}:{ROTATION_ADMIN_PORT}")
         self.http = Http(f"http://{HOST}:{ROTATION_HTTP_PORT}", None)
 
     def show_logs(self) -> None:

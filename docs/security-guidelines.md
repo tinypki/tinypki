@@ -74,13 +74,15 @@
     could still see what passes through it:
     * `caddy-portal` or `portal-dmz`: codes of invitations and keys of certificates that the server generates. They could also exchange
       a certificate signing request for their own;
+    * `sni-router`: nothing that is inside of the connections, which stay encrypted. It could interrupt them, give a wrong address for a
+      client, or get a certificate of a public CA for your hostnames, if the CA checks them on port 443;
     * `caddy-http`: nothing that is secret. It could withhold the CRL or answer with an older one, mislead users who open an
       address with `http://`, or get a certificate of a public CA with `http-01` for your hostnames;
     * `gateway` or `gateway-dmz`: they could let anybody into published services, and `gateway` sees everything collaborators do there.
       `gateway-dmz` can read who may use what, and which certificates there are, but no keys, passwords or codes. It could add false
       audit events, but can't read or delete any.
 
-    If that happens, create the containers anew (`docker compose up -d --force-recreate caddy-portal gateway caddy-http portal-dmz gateway-dmz`) and
+    If that happens, create the containers anew (`docker compose up -d --force-recreate sni-router caddy-portal gateway caddy-http portal-dmz gateway-dmz`) and
     revoke
     certificates issued at that time.
 14. Before an update, [verify the images](setup-guide.md#verifying-the-images): the workflow that builds them signs where they come

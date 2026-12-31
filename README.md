@@ -35,7 +35,7 @@ Exposed ports:
 
 | Port | Purpose | Address |
 |---|---|---|
-| 8443 (HTTPS) | Public portal for obtaining certificates | `https://tinypki.localhost:8443` |
+| 443 (HTTPS) | Public portal for obtaining certificates | `https://tinypki.localhost` |
 | 14443 (HTTPS) | Admin-only dashboard | `https://tinypki.localhost:14443` |
 | 443 (HTTPS) | Published services, behind mTLS | `https://<service>.tinypki.localhost` |
 | 80 (HTTP) | Redirects to HTTPS 443 and CRL service | `http://tinypki.localhost` |

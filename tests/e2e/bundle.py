@@ -21,7 +21,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
-from common import (ADMIN_HOST, ADMIN_PORT, BUNDLE_PROJECT, Certificate, FLOOD, HOST, HTTPS_PORT, HTTP_PORT, Http, ROOT,
+from common import (ADMIN_HOST, ADMIN_PORT, BUNDLE_PROJECT, Certificate, FLOOD, HOST, HTTP_PORT, Http, ROOT,
                     SERVICES_PORT, STEPCA_PORT, Scenario, TinyPKI, check, check_gateway, check_server_key, crl_path,
                     invitation_code, log, new_csr, no_answer, openssl, redeem_client_side, redirected, run, serial_of, server_serial,
                     shows_certificate, step, wait_until)
@@ -34,7 +34,8 @@ ISSUE_WITH_ADMIN = ("step ca certificate \"$1\" /tmp/x.crt /tmp/x.key --force --
                     "--ca-url https://localhost:9000 --root /home/step/certs/root_ca.crt")
 PROVISIONER_PASSWORD = "e2e-password"
 # user and group
-PROXY_USERS = {"caddy-admin": "10003:10001", "caddy-portal": "10004:10001", "gateway": "10005:10001", "caddy-http": "10006:10006"}
+PROXY_USERS = {"caddy-admin": "10003:10001", "caddy-portal": "10004:10001", "gateway": "10005:10001", "caddy-http": "10006:10006",
+               "sni-router": "10008:10008"}
 
 
 class Bundle(Scenario):
@@ -57,10 +58,10 @@ class Bundle(Scenario):
         self.backups = os.path.join(workdir, "backups")
         os.makedirs(self.backups)
         super().__init__(args, workdir, BUNDLE_PROJECT, {
-            "TINYPKI_HOSTNAME": "", "TINYPKI_PORTAL_PORT": str(HTTPS_PORT), "TINYPKI_HTTP_PORT": str(HTTP_PORT),
+            "TINYPKI_HOSTNAME": "", "TINYPKI_HTTP_PORT": str(HTTP_PORT),
             "TINYPKI_ADMIN_PORT": str(ADMIN_PORT), "TINYPKI_SERVICES_PORT": str(SERVICES_PORT), "STEPCA_PORT": str(STEPCA_PORT),
             "TINYPKI_BACKUP_DIR": self.backups})
-        self.https = TinyPKI(f"https://{HOST}:{HTTPS_PORT}", f"https://{ADMIN_HOST}:{ADMIN_PORT}")
+        self.https = TinyPKI(f"https://{HOST}:{SERVICES_PORT}", f"https://{ADMIN_HOST}:{ADMIN_PORT}")
         self.http = Http(f"http://{HOST}:{HTTP_PORT}", None)
         self.panel, self.portal = self.https.panel, Http(self.https.base, None)
 
@@ -74,7 +75,7 @@ class Bundle(Scenario):
         ps = self.dc("ps", "-a", "--format", "json").stdout
         states = {json.loads(line)["Service"]: json.loads(line)["State"] for line in ps.splitlines() if line}
         check(states.get("bootstrap") == "exited" and
-              {states.get(s) for s in ("caddy-admin", "caddy-portal", "caddy-http", "gateway", "portal-dmz", "gateway-dmz")} == {"running"} and "wildcard" not in states,
+              {states.get(s) for s in ("caddy-admin", "sni-router", "caddy-portal", "caddy-http", "gateway", "portal-dmz", "gateway-dmz")} == {"running"} and "wildcard" not in states,
               f"services: {states}")
 
     @step("bootstrap output, Caddy certificate")
@@ -95,14 +96,14 @@ class Bundle(Scenario):
         check(got.replace(":", "").lower() == fingerprint, "served root doesn't match the bootstrap fingerprint")
         self.https.cafile = self.portal.cafile = self.root
         self.https.request("GET", "/public/healthz")  # Caddy's certificate now verified against the root
-        check_server_key(HTTPS_PORT, HOST)
+        check_server_key(SERVICES_PORT, HOST)
         check(shows_certificate(self.panel), "the panel's certificate")
         check_server_key(ADMIN_PORT, ADMIN_HOST)
         check(f"panel at {self.panel.base}" in boot, boot[-2000:])
 
     @step("Caddy reloads a renewed certificate")
     def renewed_certificate(self) -> None:
-        sites = ((HTTPS_PORT, HOST), (ADMIN_PORT, ADMIN_HOST))
+        sites = ((SERVICES_PORT, HOST), (ADMIN_PORT, ADMIN_HOST))
         old = [server_serial(*site) for site in sites]
         self.dc("exec", "-T", "webapp", "rm", "/run/tinypki/admin/server.pem", "/run/tinypki/portal/server.pem")
         self.dc("restart", "webapp")
@@ -155,7 +156,7 @@ class Bundle(Scenario):
 
     @step("a flood from outside has limits")
     def flood_limits(self) -> None:
-        for service, memory in {"caddy-portal": 512, "gateway": 512, "caddy-http": 512, "caddy-admin": 512, "portal-dmz": 512, "gateway-dmz": 512, "webapp": 1024,
+        for service, memory in {"sni-router": 512, "caddy-portal": 512, "gateway": 512, "caddy-http": 512, "caddy-admin": 512, "portal-dmz": 512, "gateway-dmz": 512, "webapp": 1024,
                                 "db": 0}.items():
             host = json.loads(run(["docker", "inspect", self.dc("ps", "-q", service).stdout.strip()]).stdout)[0]["HostConfig"]
             check(host["Memory"] == memory << 20 and host["LogConfig"]["Config"].get("max-size") == ("100m" if service == "gateway" else "20m"),
@@ -165,12 +166,12 @@ class Bundle(Scenario):
         sock = socket.socket()
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
         sock.settimeout(30)
-        sock.connect(("127.0.0.1", HTTPS_PORT))
+        sock.connect(("127.0.0.1", SERVICES_PORT))
         return ssl.create_default_context(cafile=self.root).wrap_socket(sock, server_hostname=HOST)
 
     def ask(self, path: str, *headers: str) -> ssl.SSLSocket:
         conn = self.connect()
-        conn.sendall("\r\n".join([f"GET {path} HTTP/1.1", f"Host: {HOST}:{HTTPS_PORT}", *headers, "", ""]).encode())
+        conn.sendall("\r\n".join([f"GET {path} HTTP/1.1", f"Host: {HOST}:{SERVICES_PORT}", *headers, "", ""]).encode())
         return conn
 
     @step("unfinished requests don't hold the portal")
@@ -221,7 +222,7 @@ class Bundle(Scenario):
         def reaches(service: str, host: str, port: int) -> bool:
             return self.dc("exec", "-T", service, "nc", "-z", "-w", "3", host, str(port), check_rc=False).returncode == 0
 
-        proxies = ("caddy-portal", "gateway", "caddy-http")
+        proxies = ("caddy-portal", "gateway", "caddy-http", "sni-router")
         networks = json.loads(run(["docker", "inspect", self.dc("ps", "-q", "webapp").stdout.strip()]).stdout)[0]["NetworkSettings"]["Networks"]
         # the webapp also by its addresses
         targets = [("portal-dmz", 8080), ("gateway-dmz", 8080), ("webapp", 8080), ("frontend", 8080), ("ca", 9000), ("db", 5432), ("caddy-admin", 443),
@@ -248,6 +249,33 @@ class Bundle(Scenario):
         check(reached == [("caddy-admin", "webapp", 8080), ("caddy-admin", "frontend", 8080),
                           ("frontend", "webapp", 8080), ("frontend", "frontend", 8080)], f"connections of the panel: {reached}")
 
+    @step("port 443 is shared by hostname")
+    def shared_port(self) -> None:
+        def ask(sni: str, host: str) -> int:
+            """The status for a hostname in HTTP, over a connection for a hostname in TLS."""
+            with (socket.create_connection(("127.0.0.1", SERVICES_PORT), timeout=10) as sock,
+                  ssl._create_unverified_context().wrap_socket(sock, server_hostname=sni) as tls):
+                tls.sendall(f"GET /public/healthz HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+                return int(tls.makefile("rb").readline().split()[1])
+
+        check([ask(name, HOST) for name in (HOST, HOST.upper())] == [200, 200], "the portal, however its name is written")
+        # what makes a browser open another connection, if it used the portal's for a service
+        check(ask(HOST, "anything.test") == 421, "another hostname over the portal's connection")
+        # what isn't TLS gets no answer
+        with socket.create_connection(("127.0.0.1", SERVICES_PORT), timeout=20) as sock:
+            sock.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            check(b"200" not in sock.recv(100), "plain HTTP at port 443")
+
+        # only sni-router can say who the client is, and has to: without that, the reverse proxies don't answer
+        for service in ("caddy-portal", "gateway"):
+            out = self.dc("exec", "-T", "sni-router", "curl", "-sk", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}",
+                          f"https://{service}/", check_rc=False)
+            check(out.returncode != 0 and out.stdout == "000", f"{service} without sni-router: {out.stdout} {out.stderr}")
+
+        # it finds a container that was created anew, and probably has another address
+        self.dc("up", "-d", "--force-recreate", "--no-deps", "caddy-portal")
+        wait_until(lambda: self.portal.request("GET", "/public/healthz")[0] == 200, "the portal's new container", timeout=60)
+
     @step("privileges of the containers")
     def privileges(self) -> None:
         for container in json.loads(run(["docker", "inspect", *self.dc("ps", "-a", "-q").stdout.split()]).stdout):
@@ -256,8 +284,8 @@ class Bundle(Scenario):
             # the reverse proxies have users of their own, and need no capabilities
             if name in PROXY_USERS:
                 check(container["Config"]["User"] == PROXY_USERS[name] and not host["CapAdd"], f"user of {name}: {container['Config']['User']}")
-                # the program that starts Caddy, and Caddy
-                for process in ("1", "$(pidof caddy)"):
+                # the program that starts Caddy, and Caddy; nginx takes the place of the one that starts it
+                for process in ("1",) if name == "sni-router" else ("1", "$(pidof caddy)"):
                     status = self.dc("exec", "-T", name, "sh", "-c", f"cat /proc/{process}/status").stdout
                     check(f"Uid:\t{PROXY_USERS[name].partition(':')[0]}\t" in status and "CapEff:\t0000000000000000" in status,
                           f"process {process} of {name}: {status}")
@@ -322,9 +350,9 @@ for right, tables in (("SELECT", READS), ("INSERT", ADDS)):
             check(self.portal.request("GET", "/api/me", headers={"X-TinyPKI-Proxy": value})[0] == 404, "a header from outside")
             check(self.portal.request("GET", "/public/healthz", headers={"X-TinyPKI-Proxy": value})[0] == 200, "it is replaced")
 
-        # without any services published, there is nothing to see at their port
+        # without any services published, there is nothing to see at any other hostname than the portal's
         services = Http(f"https://{HOST}:{SERVICES_PORT}", None)
-        for name in (HOST, "anything.test"):
+        for name in ("anything.test", f"x.{HOST}", f"{HOST}.test", "127.0.0.1"):
             check(no_answer(services, hostname=name), f"{name} at the services' port")
         check_gateway(self.dc)
         # plain HTTP has the CRL, and otherwise answers the same for every hostname and path; nobody waits for a public CA here

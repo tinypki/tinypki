@@ -8,40 +8,43 @@ themselves, which TinyPKI uses as their maintainers publish them.
 
 ## What answers
 
-Three containers publish ports that are meant for the Internet, and a fourth one the panel's. All four are the official image of Caddy, unchanged, with one configuration file
-and one small program that starts Caddy. Of TinyPKI's own services, `caddy-portal` and `caddy-http` can only connect to
+Two containers publish ports that are meant for the Internet, and a third one the panel's. Behind port 443 are two more. `sni-router` is
+the official image of nginx, and the other four are Caddy's, all unchanged, with one configuration file and one small program that
+starts nginx or Caddy. Of TinyPKI's own services, `caddy-portal` and `caddy-http` can only connect to
 `portal-dmz`, and `gateway` only to `gateway-dmz`. They aren't cut off
 from other networks: `gateway` has to reach the published services, and with `http-01`, Caddy has to reach the public CA.
 
 | Port | Container | Without a certificate of your CA | What decides |
 |---|---|---|---|
-| 443 | `gateway` | the TLS handshake fails | [`caddy/gateway/Caddyfile`](../caddy/gateway/Caddyfile), and for each service [`service.caddy.j2`](../webapp/app/internal/service.caddy.j2) |
-| 8443 | `caddy-portal` | the portal, and a few endpoints of the API | [`caddy/portal/Caddyfile`](../caddy/portal/Caddyfile) |
+| 443 | `sni-router` | passes the connection on to one of the next two, by its hostname, without decrypting it | [`caddy/router/nginx.conf`](../caddy/router/nginx.conf) |
+| 443, any hostname but the portal's | `gateway` | the TLS handshake fails | [`caddy/gateway/Caddyfile`](../caddy/gateway/Caddyfile), and for each service [`service.caddy.j2`](../webapp/app/internal/service.caddy.j2) |
+| 443, `TINYPKI_HOSTNAME` | `caddy-portal` | the portal, and a few endpoints of the API | [`caddy/portal/Caddyfile`](../caddy/portal/Caddyfile) |
 | 80 | `caddy-http` | the CRL, checks by a public CA, a redirect | [`caddy/http/Caddyfile`](../caddy/http/Caddyfile) |
 | 14443 | `caddy-admin` | the TLS handshake fails | [`caddy/admin/Caddyfile`](../caddy/admin/Caddyfile), then `webapp` |
 
 The panel's port is open after the installation, but [shouldn't stay so](setup-guide.md#who-can-reach-the-panel). Only the TLS handshake of Caddy
 is between it and everybody else: behind that, `caddy-admin` passes requests on to `webapp`, with the panel's token, and there is no small
-program in between. What follows is about the other three, unless it says something else.
+program in between. What follows is about the others, unless it says something else.
 
 ```
-Internet ─┬─ 443   gateway ───────┬─ published services
-          │                       └─ gateway-dmz ─ database
-          │
-          ├─ 8443  caddy-portal ──┬─ portal-dmz ─ webapp ─ Step CA, database
-          ├─ 80    caddy-http ────┘
+Internet ─┬─ 443   sni-router ─┬─ gateway ───────┬─ published services
+          │                    │                 └─ gateway-dmz ─ database
+          │                    │
+          │                    └─ caddy-portal ──┬─ portal-dmz ─ webapp ─ Step CA, database
+          ├─ 80    caddy-http ───────────────────┘
           └─ 14443 caddy-admin ──── webapp        (until you hide it)
 ```
 
 ## In what order to read it
 
-1. **[`compose.yml`](../compose.yml)**: `ports` says what is published, and `networks` who can connect to whom. Look at `gateway`,
-   `caddy-portal`, `caddy-http`, `gateway-dmz`, `portal-dmz`, and at the end of the file.
-2. **The Caddyfiles** in the table, about 50 lines each. Each one is complete and includes nothing from this repository, except that
+1. **[`compose.yml`](../compose.yml)**: `ports` says what is published, and `networks` who can connect to whom. Look at `sni-router`,
+   `gateway`, `caddy-portal`, `caddy-http`, `gateway-dmz`, `portal-dmz`, and at the end of the file.
+2. **`nginx.conf` and the Caddyfiles** in the table, about 50 lines each. Each one is complete and includes nothing from this repository, except that
    the gateway's imports the services.
 3. **[`service.caddy.j2`](../webapp/app/internal/service.caddy.j2)**: what happens to a request to a published service.
    [`gateway_config.py`](../webapp/app/internal/gateway_config.py) fills it in, and refuses values that could change its meaning.
-4. **How Caddy is started**: `main.go` next to each Caddyfile lists the steps, which are in [`caddy/start/`](../caddy/start). These programs
+4. **How nginx and Caddy are started**: `main.go` next to each configuration lists the steps, most of which are in
+   [`caddy/start/`](../caddy/start). These programs
    see no requests.
 5. **[`gateway-dmz/`](../gateway-dmz)**, which decides about every request to a published service, about 1200 lines. It uses Go's standard
    library, and a driver for PostgreSQL. The beginning of [`main.go`](../gateway-dmz/main.go) says what is in which file:
@@ -67,8 +70,12 @@ Internet ─┬─ 443   gateway ───────┬─ published services
 
 These are the promises. If you find a way around one of them, please [report it](../SECURITY.md).
 
-* Nobody gets an answer over HTTP on ports 443 and 14443 without a certificate of the CA, whatever hostname they ask for (`require_and_verify`, for
-  all of them).
+* Nobody gets an answer over HTTP from `gateway` and `caddy-admin` without a certificate of the CA, whatever hostname they ask for
+  (`require_and_verify`, for all of them).
+* `sni-router` protects nothing, and nothing relies on it to: the hostname that it goes by is whatever the client says. Every promise
+  here has to hold for a connection that got to the wrong one of the two reverse proxies, too.
+* A client can't choose the address that it's logged with: `sni-router` says it, and `gateway` and `caddy-portal`, which have no published
+  ports, answer nobody who connects without that. Other containers in the network `edge` could say something else.
 * `gateway` asks `gateway-dmz` about every request, before the service gets it (`forward_auth`). An open WebSocket is the exception: it's
   checked when it's opened.
 * `gateway-dmz` says yes only if every condition is met, and no if it can't find out. A yes is good for 5 seconds at most.
@@ -78,7 +85,7 @@ These are the promises. If you find a way around one of them, please [report it]
   `X-TinyPKI-Proxy`, and the reverse proxy replaces that header.
 * `portal-dmz` lets nothing through that isn't in `endpoints.go`, and passes no request on as it came.
 * With the token of `portal-dmz`, `webapp` answers only what the portal needs, even if an administrator's certificate comes with the request.
-* Neither the three reverse proxies nor the two programs behind them have the key of the CA or the panel's token (`caddy-admin` has the token). Only `gateway-dmz` can
+* Neither `sni-router`, the three reverse proxies nor the two programs behind them have the key of the CA or the panel's token (`caddy-admin` has the token). Only `gateway-dmz` can
   connect to the database, where it can read no secrets, and can only add audit events. None of them runs as root or has capabilities, and
   their file systems are read-only.
 

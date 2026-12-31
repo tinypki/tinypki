@@ -70,7 +70,7 @@ func main() {
 	server := &http.Server{
 		Addr: listenAddress,
 		Handler: newServer(config{token: token, disabled: disabled,
-			portalURL: strings.TrimSuffix(os.Getenv("TINYPKI_PUBLIC_URL"), "/")}, database, func(err error) { fail("%v", err) }),
+			portalURL: strings.TrimSuffix(strings.TrimSuffix(os.Getenv("TINYPKI_PUBLIC_URL"), "/"), ":443")}, database, func(err error) { fail("%v", err) }),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,

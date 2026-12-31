@@ -22,7 +22,7 @@ from the hostname. The panel has the same hostname and [a port of its own](#pane
 | `TINYPKI_ADMIN_HOSTNAME`, `TINYPKI_ADMIN_BIND`, `TINYPKI_ADMIN_PORT` | the same as `TINYPKI_HOSTNAME`, all addresses, `14443` | see [Who can reach the panel](#who-can-reach-the-panel) |
 | `TINYPKI_VERSION` | `5` | the version of the images, see [Updating](#updating) |
 | `TINYPKI_CA_NAME` | `TinyPKI` | see [Name of the CA](#name-of-the-ca) |
-| `TINYPKI_SERVICES_PORT`, `TINYPKI_PORTAL_PORT`, `TINYPKI_HTTP_PORT`, `TINYPKI_SERVICES_BIND`, `TINYPKI_PORTAL_BIND` | `443`, `8443`, `80` | see [Ports](#ports) |
+| `TINYPKI_SERVICES_PORT`, `TINYPKI_SERVICES_BIND`, `TINYPKI_HTTP_PORT` | `443`, all addresses, `80` | see [Ports](#ports) |
 | `TINYPKI_CRL_URL` | `http://TINYPKI_HOSTNAME/public/api/crl` | where CRLs are published, without the name of a file: see [CRL](#crl) |
 | `TINYPKI_IPV6` | `false` | see [IPv6](#ipv6) |
 | `TINYPKI_PUBLIC_ACME...`, `TINYPKI_WILDCARD_DOMAIN`, `TINYPKI_DNS_...` | | see [Certificates of TinyPKI's addresses](#certificates-of-tinypkis-addresses) |
@@ -38,12 +38,12 @@ To change anything that has no variable, use a `compose.override.yml` next to `c
 
 ### Panel and extranet
 
-TinyPKI has three addresses, each with a reverse proxy of its own (all are Caddy). A fourth one answers plain HTTP, see
-[Ports](#ports).
+TinyPKI has three kinds of addresses, each with a reverse proxy of its own (all are Caddy). The first two share a port, and
+`sni-router` passes each connection on to the right one. A fourth reverse proxy answers plain HTTP, see [Ports](#ports).
 
 | | Portal | Services | Panel |
 |---|---|---|---|
-| Address | `https://TINYPKI_HOSTNAME:TINYPKI_PORTAL_PORT` | hostnames of [published services](services.md), port `TINYPKI_SERVICES_PORT` | `https://TINYPKI_ADMIN_HOSTNAME:TINYPKI_ADMIN_PORT` |
+| Address | `https://TINYPKI_HOSTNAME:TINYPKI_SERVICES_PORT` | hostnames of [published services](services.md), port `TINYPKI_SERVICES_PORT` | `https://TINYPKI_ADMIN_HOSTNAME:TINYPKI_ADMIN_PORT` |
 | For | everybody who gets a certificate; it can face the Internet | collaborators who use a service; it can face the Internet | administrators and operators |
 | Offers | the page `/access`, where invitations are redeemed, the CRL and the root certificates | the services | the panel, the API and its documentation |
 | Without a client certificate | everything: it never asks for one | nothing: the TLS handshake fails, whatever hostname is asked for | nothing: the TLS handshake fails |
@@ -102,10 +102,10 @@ With another hostname than the portal's, the panel's name has to be in DNS too. 
 
 The reverse proxies of the extranet can't connect to `webapp`. Behind them are two small programs, each for one purpose:
 ```
-Internet ─┬─ caddy-portal ─┬─ portal-dmz ─ webapp ─ Step CA, database
-          ├─ caddy-http ───┘
-          └─ gateway ─────── gateway-dmz ─ database
-                └─ published services
+Internet ─┬─ sni-router ─┬─ gateway ──────┬─ gateway-dmz ─ database
+          │              │                └─ published services
+          │              └─ caddy-portal ─┬─ portal-dmz ─ webapp ─ Step CA, database
+          └─ caddy-http ──────────────────┘
 ```
 
 **`portal-dmz`** is the only way to `webapp`:
@@ -147,7 +147,7 @@ Each service of the bundle is only in the Docker networks that it needs:
 | `gateway-dmz` | `gateway`, `gateway-dmz` | no |
 | `portal-dmz` | `portal-dmz`, `webapp` | no |
 | `extranet` | `caddy-portal`, `caddy-http`, `portal-dmz` | no |
-| `edge` | `caddy-portal`, `gateway`, `caddy-http` with their published ports | yes |
+| `edge` | `sni-router` and `caddy-http` with their published ports, `caddy-portal`, `gateway` | yes |
 | `wildcard` | `wildcard`, which obtains [wildcard certificates](#public-ca-with-dns-01) | yes |
 | `default` | `webapp`, `ca` with its published port; for identity providers, SMTP and Twilio, and for checks of ACME and webhooks | yes |
 
@@ -182,9 +182,9 @@ you change the setting, so services and the panel are interrupted for a moment.
 
 A flood of requests from the Internet shouldn't take the whole machine. The compose files limit:
 
-* **memory**: 512 MB each for `caddy-portal`, `gateway`, `caddy-http`, `caddy-admin`, `portal-dmz` and `gateway-dmz`, and 1 GB for `webapp`. What needs more is
+* **memory**: 512 MB each for `sni-router`, `caddy-portal`, `gateway`, `caddy-http`, `caddy-admin`, `portal-dmz` and `gateway-dmz`, and 1 GB for `webapp`. What needs more is
   restarted;
-* **processor time**: `caddy-portal`, `gateway`, `caddy-http`, `caddy-admin`, `portal-dmz` and `gateway-dmz` get a quarter of the usual share when there isn't enough for
+* **processor time**: `sni-router`, `caddy-portal`, `gateway`, `caddy-http`, `caddy-admin`, `portal-dmz` and `gateway-dmz` get a quarter of the usual share when there isn't enough for
   all, and as much as they like otherwise;
 * **logs**: 100 MB per service, in Docker's `json-file` format.
 
@@ -208,23 +208,29 @@ certificate; `ca` then logs a warning if the variable has another value.
 
 | Port | Reverse proxy | For | Variables |
 |---|---|---|---|
-| `443` | `gateway` | [published services](services.md); nobody gets in without a client certificate | `TINYPKI_SERVICES_PORT`, `TINYPKI_SERVICES_BIND` |
-| `8443` | `caddy-portal` | the portal, for everybody: invitations, signing in, the CRL | `TINYPKI_PORTAL_PORT`, `TINYPKI_PORTAL_BIND` |
+| `443`, hostname `TINYPKI_HOSTNAME` | `caddy-portal`, behind `sni-router` | the portal, for everybody: invitations, signing in, the CRL | `TINYPKI_SERVICES_PORT`, `TINYPKI_SERVICES_BIND` |
+| `443`, every other hostname | `gateway`, behind `sni-router` | [published services](services.md); nobody gets in without a client certificate | the same |
 | `80` | `caddy-http` | the [CRL](#crl) and checks by [a public CA](#certificates-of-tinypkis-addresses); everything else is redirected to port 443 | `TINYPKI_HTTP_PORT` |
 | `14443` | `caddy-admin` | the panel, only for administrators and operators; [hide it](#who-can-reach-the-panel) | `TINYPKI_ADMIN_PORT`, `TINYPKI_ADMIN_BIND` |
 | `9000` on `127.0.0.1` | none: Step CA itself | [Step CLI](#step-cli) and [ACME](#acme-for-servers) | `STEPCA_PORT`, `STEPCA_BIND` |
 
-Open 443, 8443 and 80 to the Internet, the last one for programs that check certificates with the CRL, for certificates with
+Open 443 and 80 to the Internet, the last one for programs that check certificates with the CRL, for certificates with
 `http-01` and for the redirect. Don't open 14443 to everybody:
-see [Who can reach the panel](#who-can-reach-the-panel). Without `..._BIND` the first four are open on all addresses of the machine.
+see [Who can reach the panel](#who-can-reach-the-panel). Without `..._BIND` all but the last one are open on all addresses of the machine.
 
-The reverse proxies are four programs, not one, so that an error in one of them can't open another one's doors. If Caddy ever mixed up
-hostnames, for example, port 443 would still refuse everybody without a certificate, because it knows no hostname where that is
-different, and port 8443 would have nothing to mix up, because it knows only TinyPKI's own.
+`sni-router` is nginx. It reads the hostname at the beginning of a TLS connection (SNI) and passes the connection on as it is, still
+encrypted: it has no certificates or keys, and doesn't see what is inside. It also tells the reverse proxy the client's address (PROXY
+protocol). For this, `TINYPKI_HOSTNAME` has to be a name, not an IP address.
 
-Apart from the CRL, the redirect is the same for every hostname and path, so it doesn't tell which services exist. It also leads from
-`http://TINYPKI_HOSTNAME` to port 443, where nothing is without a certificate: give collaborators the portal's complete address,
-`https://TINYPKI_HOSTNAME:8443/access`, which is also in invitations.
+The reverse proxies are four programs, not one, so that an error in one of them can't open another one's doors. The hostname at the
+beginning of a connection proves nothing, and no protection depends on it: `gateway` refuses everybody without a certificate, because it
+knows no hostname where that is different, and `caddy-portal` has nothing to mix up, because it knows only TinyPKI's own.
+
+A browser may use an open connection for another hostname in the same certificate, which happens with a
+[wildcard one](#public-ca-with-dns-01). Both reverse proxies answer that with `421`, and the browser opens another connection.
+
+Apart from the CRL, the redirect is the same for every hostname and path, so it doesn't tell which services exist. Give collaborators the
+portal's complete address, `https://TINYPKI_HOSTNAME/access`, which is also in invitations.
 
 ### Hostname
 
@@ -313,7 +319,7 @@ publishes the CRL of the CA that issues certificates now, and answers with 404 f
 The address is plain HTTP on purpose: Windows, among others,
 doesn't download CRLs over HTTPS, and then refuses the certificate or counts it as not checked. Nobody on the way can change the
 CRL, because the CA signs it. `caddy-http` passes on only addresses of CRLs, and only to [`portal-dmz`](#between-the-internet-and-tinypki).
-The same CRL is at `https://TINYPKI_HOSTNAME:TINYPKI_PORTAL_PORT/public/api/crl/` under the same name.
+The same CRL is at `https://TINYPKI_HOSTNAME:TINYPKI_SERVICES_PORT/public/api/crl/` under the same name.
 
 Whoever checks certificates with the CRL has to be able to reach port 80. TinyPKI and its services don't need it: they ask TinyPKI
 about every request.
@@ -321,7 +327,7 @@ about every request.
 > [!IMPORTANT]
 > Choose the address before issuing certificates, because it's a part of every one of them. If clients reach `caddy-http` on another
 > port than 80, or port 80 can't be open, set the address in `.env`, without the name of the file, for example
-> `TINYPKI_CRL_URL=https://pki.example.com:8443/public/api/crl`. After changing it later, run `docker compose up -d` and then
+> `TINYPKI_CRL_URL=https://pki.example.com/public/api/crl`. After changing it later, run `docker compose up -d` and then
 > [bootstrap by hand](#bootstrap), so that new certificates get it.
 
 ### HSTS
@@ -395,7 +401,7 @@ TinyPKI's database and may only read the three Step CA tables it indexes.
 > the provisioner keys stored in TinyPKI unreadable.
 
 The `webapp` runs as an unprivileged user (uid 10001), which owns its secrets. So do the reverse proxies, each as a user of its own:
-`caddy-admin` (10003), `caddy-portal` (10004), `gateway` (10005) and `caddy-http` (10006). The first three are in the group 10001, which can
+`caddy-admin` (10003), `caddy-portal` (10004), `gateway` (10005) and `caddy-http` (10006), and also `sni-router` (10008). The first three are in the group 10001, which can
 read the certificates that TinyPKI issues for them. A file that you mount into one of them has to be readable for its user.
 
 To run TinyPKI outside of the bundle, see the variables documented in `webapp/app/config.py`
@@ -411,7 +417,7 @@ of them comes from: the repository, the commit and the workflow. To check it wit
 gh attestation verify oci://ghcr.io/tinypki/tinypki:5.3.1 --repo tinypki/tinypki
 ```
 
-The same goes for the other images: `tinypki-frontend`, `tinypki-portal-dmz`, `tinypki-gateway-dmz`, `tinypki-ca`, `tinypki-gateway`, `tinypki-caddy-portal`,
+The same goes for the other images: `tinypki-frontend`, `tinypki-portal-dmz`, `tinypki-gateway-dmz`, `tinypki-ca`, `tinypki-sni-router`, `tinypki-gateway`, `tinypki-caddy-portal`,
 `tinypki-caddy-http`, `tinypki-caddy-admin` and `tinypki-wildcard`. What an image consists of (SBOM), and how it was built, is stored with it:
 
 ```
@@ -439,6 +445,7 @@ scanner will show similar ones. Such a list says less about the security of an i
 |---|---|
 | `tinypki` | the official Python image, with the Python packages in `webapp/requirements.txt` |
 | `tinypki-gateway`, `tinypki-caddy-portal`, `tinypki-caddy-http`, `tinypki-caddy-admin` | the official Caddy image, each with a configuration and a small program that starts Caddy and uses only Go's standard library |
+| `tinypki-sni-router` | the official nginx image, with a configuration and a small program of the same kind that starts nginx |
 | `tinypki-wildcard` | the official lego image, with a small program of the same kind that starts lego |
 | `tinypki-frontend` | the official Caddy image, with the panel's files |
 | `tinypki-ca` | Smallstep's official Step CA image, with a small program that prepares and starts Step CA and uses only Go's standard library, and a tool for moving old databases, built from Smallstep's source code |
@@ -519,7 +526,7 @@ doesn't match.
 ## Onboarding the first administrator
 
 1. Open the setup link from the logs, enter the code and obtain the administrator certificate.
-2. Download `https://tinypki.localhost:8443/public/api/roots.pem`, check its fingerprint against the logs and import it
+2. Download `https://tinypki.localhost/public/api/roots.pem`, check its fingerprint against the logs and import it
    as a trusted root CA in your system/browser.
 3. Import the administrator certificate as a client certificate in your system/browser.
 4. Visit the panel, `https://tinypki.localhost:14443`, and select your client certificate.
@@ -604,7 +611,7 @@ the name `collaborators`, the panel suggests it too.
 
 ### An expired certificate in the browser
 
-The portal at `https://TINYPKI_HOSTNAME:TINYPKI_PORTAL_PORT` never asks for a certificate, so collaborators can always get a new one there.
+The portal at `https://TINYPKI_HOSTNAME:TINYPKI_SERVICES_PORT` never asks for a certificate, so collaborators can always get a new one there.
 The services and the panel do: with an expired certificate, or one of another CA, the connection fails and the browser shows an error of
 its own, such as `ERR_BAD_SSL_CLIENT_AUTH_CERT`. Browsers remember which certificate was chosen until they are restarted, so restart
 the browser after installing the new one, and delete the expired one.
@@ -789,7 +796,7 @@ organization's settings, under Third-party Access.
 ### Certificates without an invitation
 
 A blueprint that is "Available without an invitation" gives certificates to collaborators who sign in at
-`https://TINYPKI_HOSTNAME:8443/access` with the provider chosen there:
+`https://TINYPKI_HOSTNAME/access` with the provider chosen there:
 
 * **Conditions** limit who gets one: an attribute has to be one of the given values (for lists such as `groups`, any element),
   or the e-mail address has to be in one of the given domains. All conditions have to be met.
@@ -1027,7 +1034,7 @@ the latter, use storage that the server can only add to, such as restic's
 ## CA certificates
 
 The page "CA certificates" (and `/api/x509/authorities`) shows Step CA's root and intermediate certificates, and downloads each
-as PEM or DER. Operators see it too. Everybody else gets them, as PEM, from `https://TINYPKI_HOSTNAME:8443/public/api/roots.pem` and
+as PEM or DER. Operators see it too. Everybody else gets them, as PEM, from `https://TINYPKI_HOSTNAME/public/api/roots.pem` and
 `/public/api/intermediates.pem`.
 
 In the bundle both are valid for 10 years from the first start, and nothing renews them. No certificate works longer than they do.
@@ -1200,7 +1207,7 @@ connect to Step CA itself, which by default only the machine that runs TinyPKI c
    Set up DNS for the name, and run `docker compose up -d`. Step CA adds the name to its own certificate.
 2. Create a provisioner of the type ACME under "Provisioners", for example `servers`. Its page shows the address of its
    directory: `https://ca.example.lan:9000/acme/servers/directory`.
-3. Make the client trust your root certificate, from `https://TINYPKI_HOSTNAME:8443/public/api/roots.pem`. For example:
+3. Make the client trust your root certificate, from `https://TINYPKI_HOSTNAME/public/api/roots.pem`. For example:
    ```
    REQUESTS_CA_BUNDLE=roots.pem certbot certonly --standalone -d app.example.lan \
      --server https://ca.example.lan:9000/acme/servers/directory

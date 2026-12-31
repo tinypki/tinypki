@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from browser import Browser, at_once
-from common import (ACCESS_ADMIN_HOST, ACCESS_ADMIN_PORT, ACCESS_HOST, ACCESS_HTTPS_PORT, ACCESS_HTTP_PORT, ACCESS_PROJECT,
+from common import (ACCESS_ADMIN_HOST, ACCESS_ADMIN_PORT, ACCESS_HOST, ACCESS_HTTP_PORT, ACCESS_PROJECT,
                     ACCESS_SERVICES_PORT, ACCESS_STEPCA_HOST, ACCESS_STEPCA_PORT, ACME_CLIENT, ACME_CLIENT_HOST,
                     ACME_CLIENT_PORT, CADDY_IMAGE, Certificate, ECHO, FLOOD, Http, MOCK, MOCK_HOST, MOCK_PORT, ROOT,
                     SERVICE_HOST, SERVICE_TLS_HOST, Scenario, TinyPKI, VERSION, check, check_gateway, invitation_code, log,
@@ -131,8 +131,8 @@ class Access(Scenario):
         os.makedirs(self.files_dir)
         shutil.copy(os.path.join(ROOT, "tests", "e2e", "mock_services.py"), self.files_dir)
         super().__init__(args, workdir, ACCESS_PROJECT, {
-            "TINYPKI_HOSTNAME": ACCESS_HOST, "TINYPKI_PORTAL_PORT": str(ACCESS_HTTPS_PORT),
-            "TINYPKI_HTTP_PORT": str(ACCESS_HTTP_PORT), "STEPCA_PORT": str(ACCESS_STEPCA_PORT), "STEPCA_HOSTNAME": ACCESS_STEPCA_HOST,
+            "TINYPKI_HOSTNAME": ACCESS_HOST, "TINYPKI_HTTP_PORT": str(ACCESS_HTTP_PORT),
+            "STEPCA_PORT": str(ACCESS_STEPCA_PORT), "STEPCA_HOSTNAME": ACCESS_STEPCA_HOST,
             "TINYPKI_CA_NAME": "E2E Works",
             "TINYPKI_ADMIN_HOSTNAME": ACCESS_ADMIN_HOST, "TINYPKI_ADMIN_PORT": str(ACCESS_ADMIN_PORT),
             "TINYPKI_SERVICES_PORT": str(ACCESS_SERVICES_PORT), "TINYPKI_SERVICES_HSTS": "True", "TINYPKI_IPV6": "true",
@@ -141,7 +141,7 @@ class Access(Scenario):
             "TINYPKI_SMTP_HOST": MOCK_HOST, "TINYPKI_SMTP_USERNAME": "mailer", "TINYPKI_SMTP_PASSWORD": "e2e-smtp",
             "TINYPKI_SMTP_FROM": "pki@e2e.test", "TINYPKI_TWILIO_ACCOUNT_SID": "AC" + "0" * 32,
             "TINYPKI_TWILIO_AUTH_TOKEN": "e2e-twilio-token", "TINYPKI_TWILIO_FROM": "+15005550006"}, override=_OVERRIDE)
-        self.https = TinyPKI(f"https://{ACCESS_HOST}:{ACCESS_HTTPS_PORT}", f"https://{ACCESS_ADMIN_HOST}:{ACCESS_ADMIN_PORT}")
+        self.https = TinyPKI(f"https://{ACCESS_HOST}:{ACCESS_SERVICES_PORT}", f"https://{ACCESS_ADMIN_HOST}:{ACCESS_ADMIN_PORT}")
 
     def show_logs(self) -> None:
         log(run(["docker", "logs", MOCK], check_rc=False).stderr[-2000:])
@@ -173,7 +173,7 @@ class Access(Scenario):
         check("CN=E2E Works Root CA" in subject and "O=E2E Works" in subject, f"root: {subject}")
         self.https.cafile = self.root
         self.https.wait_ready("Caddy (certificate via ACME)")
-        issuer = openssl("x509", "-noout", "-issuer", input=server_cert(ACCESS_HTTPS_PORT, ACCESS_HOST))
+        issuer = openssl("x509", "-noout", "-issuer", input=server_cert(ACCESS_SERVICES_PORT, ACCESS_HOST))
         check("E2E Works Intermediate CA" in issuer, f"Caddy's certificate: {issuer}")
         self.adm = redeem_client_side(self.https, self.workdir, invitation_code(self.dc.logs("bootstrap")), "access-adm", "/CN=tinyadmin",
                                       "DNS:tinyadmin")
@@ -620,16 +620,12 @@ asyncio.run(main())
         check(no_answer(self.service), "nothing is said without a certificate")
         check(no_answer(self.service, "/any/path"), "nothing is said without a certificate, wherever")
         check(no_answer(self.service, hostname="other.e2e.test"), "other hostnames are no different")
-        # with a certificate, but for another hostname in TLS or in HTTP
-        for base, host in ((f"https://{ACCESS_HOST}:{ACCESS_SERVICES_PORT}", None), (self.service.base, ACCESS_HOST)):
-            try:
-                status = Http(base, None).request("GET", "/public/healthz", cert=self.janusz, headers={"Host": host} if host else {})[0]
-            except OSError:
-                status = None
-            check(status in (None, 421), f"{base}, Host: {host}: {status}")
+        # with a certificate, but for another hostname in HTTP than in TLS
+        status = Http(self.service.base, None).request("GET", "/public/healthz", cert=self.janusz, headers={"Host": ACCESS_HOST})[0]
+        check(status == 421, f"the portal at a service: {status}")
         # the portal's address doesn't know the services
         status, content, _ = Http(self.https.base, self.https.cafile).request("GET", "/", cert=self.janusz, headers={"Host": SERVICE_HOST})
-        check(content == b"", f"a service at the portal: {status} {content[:200]!r}")
+        check((status, content) == (421, b""), f"a service at the portal: {status} {content[:200]!r}")
         status, content, _ = self.service.request("GET", "/", cert=self.grazyna, headers=page)
         check(status == 403 and b"Hello <strong>grazyna@staff.test</strong>" in content and b"Grafana / main" in content, f"{content}")
         check(self.access_of(self.janusz, self.adm, self.ann_cert, self.zoe_cert, self.partner) == [200, 403, 403, 403, 403], "by name")

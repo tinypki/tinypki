@@ -5,7 +5,7 @@ compose.attach.yml, existing certificates indexed, bootstrap, sign-in through Ca
 import os
 import re
 
-from common import (ATTACH_ADMIN_PORT, ATTACH_HOST, ATTACH_HTTPS_PORT, ATTACH_HTTP_PORT, ATTACH_NETWORK, ATTACH_PROJECT,
+from common import (ATTACH_ADMIN_PORT, ATTACH_HOST, ATTACH_HTTP_PORT, ATTACH_NETWORK, ATTACH_PROJECT,
                     ATTACH_SERVICES_PORT, ATTACH_SERVICE_HOST, Certificate, EXT_CA, EXT_DB, Http, POSTGRES_IMAGE, ROOT,
                     Scenario, TinyPKI, VERSION, check, check_server_key, crl_path, invitation_code, log, no_answer, redeem_client_side,
                     run, serial_of, step, wait_until)
@@ -37,15 +37,14 @@ class Attach(Scenario):
             os.chmod(path, 0o644)
 
         super().__init__(args, workdir, ATTACH_PROJECT, {
-            "TINYPKI_HOSTNAME": ATTACH_HOST, "TINYPKI_PORTAL_PORT": str(ATTACH_HTTPS_PORT),
-            "TINYPKI_HTTP_PORT": str(ATTACH_HTTP_PORT), "TINYPKI_ADMIN_HOSTNAME": ATTACH_HOST,
+            "TINYPKI_HOSTNAME": ATTACH_HOST, "TINYPKI_HTTP_PORT": str(ATTACH_HTTP_PORT), "TINYPKI_ADMIN_HOSTNAME": ATTACH_HOST,
             "TINYPKI_ADMIN_PORT": str(ATTACH_ADMIN_PORT), "TINYPKI_SERVICES_PORT": str(ATTACH_SERVICES_PORT),
             "STEPCA_URL": "https://ca.ext:9000",
             "STEPCA_DATABASE_URL": f"postgresql://tinypki:tinypki-db-e2e@{EXT_DB}:5432/stepca",
             "TINYPKI_DATABASE_URL": f"postgresql://tinypki:tinypki-db-e2e@{EXT_DB}:5432/tinypki",
             "TINYPKI_GATEWAY_DATABASE_URL": f"postgresql://tinypki_gateway:gateway-db-e2e@{EXT_DB}:5432/tinypki?sslmode=disable",
             "TINYPKI_BOOTSTRAP_PASSWORD_PATH": self.ca_password_file}, override=_OVERRIDE, attach=True)
-        self.https = TinyPKI(f"https://{ATTACH_HOST}:{ATTACH_HTTPS_PORT}", f"https://{ATTACH_HOST}:{ATTACH_ADMIN_PORT}")
+        self.https = TinyPKI(f"https://{ATTACH_HOST}:{ATTACH_SERVICES_PORT}", f"https://{ATTACH_HOST}:{ATTACH_ADMIN_PORT}")
 
     def show_logs(self) -> None:
         log(run(["docker", "logs", EXT_CA], check_rc=False).stderr[-2000:])
@@ -114,7 +113,7 @@ class Attach(Scenario):
         code = invitation_code(boot)
         self.dc("up", "-d", "--wait", timeout=600)
         self.https.wait_ready("Caddy")
-        check_server_key(ATTACH_HTTPS_PORT, ATTACH_HOST)
+        check_server_key(ATTACH_SERVICES_PORT, ATTACH_HOST)
         self.adm = redeem_client_side(self.https, self.workdir, code, "attach-adm", "/CN=tinyadmin", "DNS:tinyadmin")
         check(self.https.request("GET", "/api/admins", cert=self.adm)[0] == 200, "attach: admin sign-in")
         check(self.https.request("GET", crl_path(self.adm[0]))[0] == 200, "attach: the CRL")

@@ -120,8 +120,8 @@ Set the address in `ca.json`, restart Step CA, and run the bootstrap again:
 ## Reverse proxies
 
 As in the bundle, the panel, the portal and the services are apart, each behind a Caddy of its own: `caddy-admin`, by default at
-`https://TINYPKI_HOSTNAME:14443` ([hide it](setup-guide.md#who-can-reach-the-panel) from the Internet), `caddy-portal`, at `https://TINYPKI_HOSTNAME:8443`, and `gateway`, on
-port `443`. `caddy-http` answers plain HTTP, with the CRL or a redirect. The addresses and ports are changed
+`https://TINYPKI_HOSTNAME:14443` ([hide it](setup-guide.md#who-can-reach-the-panel) from the Internet), `caddy-portal`, at `https://TINYPKI_HOSTNAME`, and `gateway`, at
+every other hostname. `sni-router` shares port `443` between the last two. `caddy-http` answers plain HTTP, with the CRL or a redirect. The addresses and ports are changed
 [in the same way](setup-guide.md#panel-and-extranet). TinyPKI issues their certificates through its
 provisioner, so Step CA doesn't have to reach them.
 

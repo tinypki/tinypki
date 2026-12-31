@@ -50,7 +50,7 @@ _HOSTNAME = re.compile(rf"{_LABEL}(\.{_LABEL})+")
 # names of containers may have underscores
 _UPSTREAM_HOST = re.compile(r"[a-z0-9]([a-z0-9_.-]{0,251}[a-z0-9])?")
 # services of the bundle itself. The reverse proxy is trusted by some of them
-_OWN_HOSTS = {"webapp", "frontend", "ca", "db", "caddy-admin", "caddy-portal", "caddy-http", "wildcard", "portal-dmz",
+_OWN_HOSTS = {"webapp", "frontend", "ca", "db", "caddy-admin", "caddy-portal", "caddy-http", "sni-router", "wildcard", "portal-dmz",
               "gateway-dmz", "gateway", "secrets", "bootstrap"}
 
 # What services get of the headers that a client sends. None of them says who the user is or where a request came from, which only
