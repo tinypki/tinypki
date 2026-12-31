@@ -3,10 +3,13 @@ from types import SimpleNamespace
 
 import pytest
 from cryptography import x509
-from cryptography.hazmat.primitives.serialization import Encoding, load_pem_private_key, pkcs12
+from cryptography.hazmat.primitives.serialization import (
+    Encoding, NoEncryption, PrivateFormat, load_der_private_key, load_pem_private_key, pkcs12,
+)
 from cryptography.x509.name import _ASN1Type
 from cryptography.x509.oid import NameOID
 
+from app.internal import issue_pkcs12
 from app.internal.exc import InvalidCSR
 from app.internal.issue_pkcs12 import make_pkcs12
 from app.internal.key_spec import DEFAULT_KEY_ALGORITHM, SUPPORTED_KEY_ALGORITHMS, KeySpec
@@ -89,7 +92,7 @@ def test_pkcs12(algorithm):
     spec = KeySpec.from_string(algorithm)
     key, ca = spec.generate_private_key(), make_certificate("CA")
     cert = make_certificate(CN, key=key)
-    data = make_pkcs12(SimpleNamespace(cert=cert, chain=[cert, ca]), key, "password")
+    data = make_pkcs12(SimpleNamespace(cert=cert, chain=[cert, ca]), key, "password", CN)
     loaded = pkcs12.load_pkcs12(data, b"password")
     assert loaded.cert.certificate == cert
     assert [c.certificate for c in loaded.additional_certs] == [ca]
@@ -99,12 +102,35 @@ def test_pkcs12(algorithm):
         pkcs12.load_pkcs12(data, b"another")
 
 
+@pytest.mark.parametrize("name", ['Jan "Janek" Łoś', None])
+def test_name_in_pkcs12(name):
+    key = KeySpec.from_string(DEFAULT_KEY_ALGORITHM).generate_private_key()
+    cert = make_certificate(CN, key=key)
+    loaded = pkcs12.load_pkcs12(make_pkcs12(SimpleNamespace(cert=cert, chain=[cert]), key, "password", name), b"password")
+    assert loaded.cert.friendly_name == (name and name.encode())
+
+
+@pytest.mark.parametrize("curve, oid", [
+    ("P-256/SHA-256", "06082a8648ce3d030107"), ("P-384/SHA-384", "06052b81040022"), ("P-521/SHA-512", "06052b81040023")])
+def test_ecdsa_key_in_pkcs12_has_its_curve(curve, oid, monkeypatch):
+    """Ubuntu's importer can't read it otherwise."""
+    monkeypatch.setattr(issue_pkcs12, "unchecked_pkcs12", SimpleNamespace(serialize_key_and_certificates=lambda **options: options["key"]))
+    key = KeySpec.from_string(f"ECDSA/{curve}").generate_private_key()
+    cert = make_certificate(CN, key=key)
+    written = make_pkcs12(SimpleNamespace(cert=cert, chain=[cert]), key, "password", CN)
+    data = written.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption())
+    secret = key.private_numbers().private_value.to_bytes((key.key_size + 7) // 8)
+    # the curve follows the secret number, as [0]
+    assert secret + bytes([0xA0, len(oid) // 2]) + bytes.fromhex(oid) in data
+    assert load_der_private_key(data, None).private_numbers() == key.private_numbers()
+
+
 @pytest.mark.parametrize("algorithm", ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"])
 def test_pkcs12_with_a_post_quantum_key(algorithm):
     """Which cryptography can write, but not read yet."""
     key, ca = KeySpec.from_string(algorithm).generate_private_key(), make_certificate("CA")
     cert = make_certificate(CN, key=key)
-    data = make_pkcs12(SimpleNamespace(cert=cert, chain=[cert, ca]), key, "password")
+    data = make_pkcs12(SimpleNamespace(cert=cert, chain=[cert, ca]), key, "password", CN)
 
     def read(password: str) -> subprocess.CompletedProcess:
         return subprocess.run(

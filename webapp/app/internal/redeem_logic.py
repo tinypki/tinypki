@@ -219,7 +219,7 @@ async def redeem_with_generated_key(session: Session, request: RedeemRequest) ->
         # in a thread: an RSA key takes up to a second, during which nobody else would get an answer
         key = await asyncio.to_thread(csr.generate, KeySpec.from_string(invitation.blueprint.key_algorithm))
         signed = await _issue(session, invitation, csr)
-        pkcs12 = make_pkcs12(signed, key, request.pkcs12_password)
+        pkcs12 = make_pkcs12(signed, key, request.pkcs12_password, csr.cn)
 
     await indexer.index_issued(signed.serial_no)
     return pkcs12
