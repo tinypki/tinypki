@@ -18,7 +18,7 @@ from ..dependencies import get_session, SessionDep
 from ..internal.access import is_operator, operator_access
 from ..internal.account_revocation import check_may_block, prevent_new_certificates, revoke_account_certificates
 from ..internal.audit import audit
-from ..internal.admins import is_panel_certificate
+from ..internal.admins import invitation_identities, is_panel_certificate
 from ..internal.api_examples import (CERT_PEM, EXPIRES_AT, FINGERPRINT, ISSUED_AT, PROVISIONER_ID, REVOKED_AT, ROOT_PEM,
                                      SERIAL_NO, errors)
 from ..internal.cached_upstream import cached_upstream_request
@@ -86,7 +86,18 @@ class CertificateAccount(BaseModel):
     blocked: bool = Field(examples=[False])
 
 
+class CertificateInvitation(BaseModel):
+    id: int = Field(examples=[42])
+    blueprint_name: str = Field(examples=["employees"])
+    self_service: bool = Field(examples=[False], description="There was no invitation: the account got it on its own")
+    created_by: Optional[str] = Field(examples=["tinyadmin"], description="null: bootstrap, the command line or self-service")
+
+
 class CertificateDetailsOut(CertificateOut):
+    identities: list[str] = Field(examples=[["janusz@example.com"]], description="The names that decide about access, each of which "
+                                                                               "`/api/people/{name}` can be asked about")
+    invitation: Optional[CertificateInvitation] = Field(
+        description="Where it's from. null: it wasn't issued with TinyPKI, or the record has been deleted")
     account: Optional[CertificateAccount] = Field(
         examples=[None], description="Who signed in with an identity provider to get it. null: nobody did")
     details: Optional[CertificateDetails] = Field(
@@ -212,8 +223,12 @@ def route_api_get_x509_certificate(
         raise TinyPKIError(404, TinyPKIErrorReason.OBJECT_NOT_FOUND)
 
     account = _account_of(session, serial_no)
+    invitation = session.exec(select(TinyInvitation).where(TinyInvitation.serial_no == serial_no)).first()
 
     return CertificateDetailsOut(
+        identities=[i for i in invitation_identities(cert.subject_alt_names or []) if not i.startswith("*.")],
+        invitation=CertificateInvitation(id=invitation.id, blueprint_name=invitation.blueprint_name,
+                                         self_service=invitation.self_service, created_by=invitation.created_by) if invitation else None,
         **CertificateOut.model_validate(cert).model_dump(), details=_describe(cert.cert_pem, serial_no),
         account=CertificateAccount(id=account.id, name=account.username or account.email or account.subject,
                                    provider_name=account.provider_name, blocked=account.blocked) if account else None)

@@ -1129,6 +1129,11 @@ asyncio.run(main())
               == (None, {serial_of(invited[0]), serial_of(own[0])}, [account], [pending["id"]]), f"{person}")
         check({c["blueprint"] for c in person["certificates"]} == {"for-services"}, f"{person}")
 
+        for cert, invitation in ((invited, {"blueprint_name": "for-services", "self_service": False, "created_by": "tinyadmin"}),
+                                 (own, {"blueprint_name": "for-services", "self_service": True, "created_by": None}), (panel, None)):
+            shown = self.admin("GET", f"x509/certs/{serial_of(cert[0])}")
+            check(shown["identities"] == ["uma@e2e.test"] and (not invitation or shown["invitation"].items() >= invitation.items()), f"{shown}")
+
         # a panel user again, and then all of it at once
         code = self.invite("operators", **uma)["redeem_code"]
         panel = redeem_client_side(self.https, self.workdir, code, "uma-panel2", "/", "email:uma@e2e.test")

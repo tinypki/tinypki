@@ -864,7 +864,8 @@ Change it with `TINYPKI_RECORDS_DAYS` in the environment of `webapp`, in a `comp
 
 | To stop | |
 |---|---|
-| one person | Block the account: revokes its certificates and prevents new ones. Revoking a certificate alone isn't enough if a blueprint is available to them without an invitation: they can sign in and get another one. That's why the panel offers to block the account, too, when you revoke a certificate that somebody signed in for |
+| one person | [End all of their access](#offboarding-and-access-reviews) |
+| one account | Block it: revokes its certificates and prevents new ones. Revoking a certificate alone isn't enough if a blueprint is available to them without an invitation: they can sign in and get another one. That's why the panel offers to block the account, too, when you revoke a certificate that somebody signed in for |
 | new certificates without an invitation | Turn off "Available without an invitation" in the blueprint |
 | everything through a provider | Delete the provider. Its blueprints then only work with invitations, and pending invitations that require signing in with it are deleted. You choose whether to revoke the certificates its users have; otherwise they work until they expire |
 
@@ -879,14 +880,14 @@ Certificates of panel users are never revoked together with a provider: remove t
 
 When somebody leaves, or no longer needs access:
 
-1. **Panel users:** if they are one, remove them on that page. This revokes the certificates they could sign in to the panel with. Choose
-   to end their other access too, and the rest of this list is done for everything with the same name or address.
-2. **Accounts:** if they signed in with an identity provider, block their account; every account, if they have several. This
-   revokes all certificates it obtained and prevents new ones.
-3. **Invitations:** delete the ones for them that haven't been redeemed.
-4. **Certificates:** search for their name and e-mail address, and revoke what is left. Certificates from an invitation without
-   signing in don't belong to any account, so only this step finds them, and neither do ones renewed with Step CA, if
-   [renewal is allowed](#using-an-existing-jwk-provisioner-instead). Think of their devices and services too.
+1. Open one of their certificates, or find them under "Accounts", and choose **"End this person's access"**. It shows everything with the
+   same e-mail address or DNS name: their valid certificates, also others that their accounts obtained, accounts of identity providers,
+   invitations that haven't been redeemed, and whether they are a panel user. After you confirm, the accounts are blocked, the invitations
+   deleted and the certificates revoked, and they are removed from the panel's users.
+2. TinyPKI only knows that two names belong to one person if an account obtained certificates with both. Search "Certificates" and
+   "Accounts" for their name and other addresses, and do the same with what is left. Think of their devices and services too.
+
+Operators can do this as well, except to panel users.
 
 Services that accept the certificates have to check the CRL (see [CRL](#crl) for its address) and refresh it regularly. Otherwise
 a revoked certificate still works there.
@@ -898,20 +899,16 @@ operators, whose access is enough for this, and convert its certificate:
 ```
 openssl pkcs12 -in bundle.p12 -noenc -out offboarding.pem
 ```
-This blocks the accounts with exactly this username at the provider; the search itself also finds parts of names:
+This ends all access of the person with an e-mail address, and can be repeated if it fails:
 ```
 TINYPKI=https://pki-admin.example.lan:14443    # the panel's address
-PROVIDER=GitHub
-USERNAME=janusz
+EMAIL=janusz@example.com
 
-curl -fsS --cert offboarding.pem --cacert root_ca.crt -G "$TINYPKI/api/accounts" --data-urlencode "search=$USERNAME" |
-  jq -r --arg p "$PROVIDER" --arg u "$USERNAME" '.accounts[] | select(.provider_name == $p and .username == $u) | .id' |
-  while read -r id; do
-    curl -fsS --cert offboarding.pem --cacert root_ca.crt -X POST "$TINYPKI/api/accounts/$id/block"
-  done
+curl -fsS --cert offboarding.pem --cacert root_ca.crt -X POST "$TINYPKI/api/people/$EMAIL/end-access"
 ```
-Certificates that don't belong to an account can be found with
-`GET /api/x509/certs?search=` and revoked with `POST /api/x509/revoke`; all endpoints are described at `/public/docs`.
+`GET /api/people/$EMAIL` shows what they have. If you only know the username at the provider, find the account with
+`GET /api/accounts?search=`, which also finds parts of names, and block it with `POST /api/accounts/{id}/block`. All endpoints are
+described at `/public/docs`.
 An operator can't touch panel users, so remove those by hand. The script's own certificate expires as well: replace it in time.
 
 ### Access reviews
