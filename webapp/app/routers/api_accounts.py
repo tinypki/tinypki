@@ -17,7 +17,7 @@ from ..internal.api_examples import ISSUED_AT, SERIAL_NO, errors
 from ..internal.util import utc_now
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.self_service import account_certificates, with_valid_certificates
-from ..internal.x509_list_query import serial_numbers
+from ..internal.x509_list_query import search_term, serial_numbers
 
 router = APIRouter()
 
@@ -78,7 +78,7 @@ def route_api_list_accounts(
     obtained = select(TinyInvitation.account_id).where(
         col(TinyInvitation.serial_no).is_not(None), col(TinyInvitation.account_id).is_not(None))
 
-    if term := (search or "").strip():
+    if term := search_term(search):
         query = query.where(or_(
             *(col(column).icontains(term, autoescape=True) for column in (Account.username, Account.name, Account.email)),
             col(Account.subject) == term,
