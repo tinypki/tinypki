@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from enum import Enum
 from typing import Annotated, Optional, List
@@ -20,6 +21,7 @@ from ..internal.messages import email_configured, sms_configured
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.san_utils import common_name_of
 from ..internal.util import utc_now
+from ..internal.x509_list_query import serial_numbers
 from ..internal.validators import DNSNameStr, Duration, EmailStr, NonEmptyStr, PhoneNumber, SubjectAltName
 
 router = APIRouter()
@@ -192,6 +194,7 @@ def _is_shown_as(status: ShownStatus, now: datetime) -> ColumnElement[bool]:
 
 class ListInvitationsResponse(BaseModel):
     invitations: list[InvitationOut]
+    creators: list[str] = Field(examples=[["tinyadmin"]], description="Everybody who created any, for the filter")
 
 
 class InvitationOptionsResponse(BaseModel):
@@ -219,10 +222,13 @@ def route_api_list_invitations(
         before_id: Optional[int] = Query(default=None, description="Only older ones than this id, for the next page"),
         subject: Optional[str] = Query(default=None, description="Exact Common Name, or a SAN with its type, "
                                                               "e.g. email:janusz@example.com"),
-        search: Annotated[Optional[str], Query(description="Part of the Common Name or of a SAN")] = None,
+        search: Annotated[Optional[str], Query(
+            description="Part of the Common Name, of a SAN, or of the username, name or e-mail address of the account that redeemed it; or "
+                        "its whole id, or the certificate's whole serial number")] = None,
         status: Annotated[list[ShownStatus], Query(
             description="Only with one of these; may be repeated. EXPIRED: nobody has redeemed it in time")] = [],  # noqa: B006
         blueprint: Annotated[list[str], Query(description="Only with one of these blueprints; may be repeated")] = [],  # noqa: B006
+        created_by: Annotated[list[str], Query(description="Only created by one of these panel users; may be repeated")] = [],  # noqa: B006
         session: Session = Depends(get_session)
 ) -> ListInvitationsResponse:
     """Up to 100 invitations, newest first. The codes are never returned."""
@@ -241,8 +247,12 @@ def route_api_list_invitations(
 
     if term := (search or "").strip():
         query = query.where(or_(
-            col(TinyInvitation.subject_common_name).icontains(term, autoescape=True),
-            func.array_to_string(TinyInvitation.subject_alt_names, " ").icontains(term, autoescape=True),
+            *(column.icontains(term, autoescape=True) for column in (
+                col(TinyInvitation.subject_common_name), func.array_to_string(TinyInvitation.subject_alt_names, " "),
+                col(Account.username), col(Account.name), col(Account.email))),
+            col(TinyInvitation.serial_no).in_(serial_numbers(term)),
+            # as the panel shows it, #12; more digits are no id, and too many for the database
+            *([col(TinyInvitation.id) == int(term.removeprefix("#"))] if re.fullmatch(r"#?[0-9]{1,9}", term) else []),
         ))
 
     if status:
@@ -252,6 +262,9 @@ def route_api_list_invitations(
     if blueprint:
         query = query.where(col(TinyInvitation.blueprint_name).in_(blueprint))
 
+    if created_by:
+        query = query.where(col(TinyInvitation.created_by).in_(created_by))
+
     invitations = []
 
     for invitation, account in session.exec(query.limit(100)).all():
@@ -260,7 +273,10 @@ def route_api_list_invitations(
                                                               f"({account.provider_name})"})
         invitations.append(out)
 
-    return ListInvitationsResponse(invitations=invitations)
+    creators = session.exec(select(TinyInvitation.created_by).where(col(TinyInvitation.created_by).is_not(None))
+                            .distinct().order_by(TinyInvitation.created_by)).all()
+
+    return ListInvitationsResponse(invitations=invitations, creators=[c for c in creators if c])
 
 
 def _check_verification(session: Session, body: InvitationCreateRequest) -> None:

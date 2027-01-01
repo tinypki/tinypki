@@ -1254,6 +1254,8 @@ asyncio.run(main())
         check(invitations("") == {"flt-100%", "flt-100x", "flt-pending", "flt-deleted"}, f"{invitations('')}")
         check((invitations("status=CREATED"), invitations("status=DELETED&status=CREATED")) == ({"flt-pending"}, {"flt-pending", "flt-deleted"}), "status")
         check((invitations("status=ISSUED&blueprint=collaborators"), invitations("status=EXPIRED")) == ({"flt-100%"}, set()), "blueprint")
+        by_olga = self.admin("GET", "invitations?created_by=olga")
+        check({i["created_by"] for i in by_olga["invitations"]} == {"olga"} and {"olga", "tinyadmin"} <= set(by_olga["creators"]), "created by")
         check([i["subject_common_name"] for i in self.admin("GET", "invitations?search=100%25")["invitations"]] == ["flt-100%@e2e.test"],
               "a part of the name is taken as it is")
 
@@ -1359,6 +1361,26 @@ asyncio.run(main())
         ann_account = accounts["GitHub", "ann", "1"]
         check(len(ann_account["valid_certificates"]) == 2, f"{ann_account}")
         check([a["username"] for a in self.admin("GET", "accounts?search=EVE@")["accounts"]] == ["eve"], "search")
+
+        def ids(query: str) -> set[int]:
+            result = self.admin("GET", f"accounts?{query}", cert=self.olga)
+            check(result["count"] == len(result["accounts"]), f"{query}: count")
+            return {a["id"] for a in result["accounts"]}
+
+        ann_id, everybody, serial = ann_account["id"], ids(""), ann_account["valid_certificates"][0]
+        valid = {a["id"] for a in accounts.values() if a["valid_certificates"]}
+        check(ids(f"search={serial}") == ids(f"search={int(serial):x}") == {ann_id}, "serial number, decimal and hexadecimal")
+        check(ids("status=WITH_CERTIFICATES") == valid and ids("status=WITHOUT_CERTIFICATES") == everybody - valid, "certificates")
+        check(ids("status=BLOCKED") == {a["id"] for a in accounts.values() if a["blocked"]}, "blocked")
+        check(ids("status=WITH_CERTIFICATES&status=WITHOUT_CERTIFICATES") == everybody, "two statuses")
+        check(ids("provider=GitHub") == {a["id"] for a in accounts.values() if a["provider_name"] == "GitHub"}, "provider")
+        check(ann_id in ids("blueprint=members") and ids("blueprint=no-such") == set(), "blueprint")
+        check(set(self.admin("GET", "accounts?search=EVE@")["providers"]) == {a["provider_name"] for a in accounts.values()}, "providers")
+        invitations = self.admin("GET", f"invitations?search={serial}", cert=self.olga)["invitations"]
+        check([i["serial_no"] for i in invitations] == [serial], "invitation with this certificate")
+        check(self.admin("GET", f"invitations?search=%23{invitations[0]['id']}")["invitations"] == invitations, "invitation's id")
+        found = self.admin("GET", "invitations?search=ann@")["invitations"]
+        check(serial in {i["serial_no"] for i in found}, "account of an invitation")
         ready = Browser(self.https)
         ready.sign_in(self.ann, "GitHub")
         self.admin("POST", f"accounts/{ann_account['id']}/block", 204, self.olga)
