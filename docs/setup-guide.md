@@ -845,6 +845,21 @@ don't count any more once the same code is entered correctly.
 Changing a provider's issuer (or, with OAuth 2.0, its authorization URL) makes all of its accounts new ones, because ids are
 only unique within one provider.
 
+### How long records are kept
+
+Once a day, TinyPKI deletes:
+
+* invitations, a year after their certificate has expired, or after the last day they could be redeemed,
+* accounts, a year after their owner last signed in to get a certificate, if no invitation of theirs is left. Blocked accounts stay;
+  otherwise the same person could get certificates again.
+
+Change it with `TINYPKI_RECORDS_DAYS` in the environment of `webapp`, in a `compose.override.yml` (`0` keeps them forever). Events have
+[a setting of their own](#logs-and-audit-events).
+
+> [!NOTE]
+> Certificates aren't deleted, neither expired nor revoked ones. They are in Step CA's database, which TinyPKI only reads, so the names
+> and e-mail addresses in them stay there and in the panel.
+
 ### Ending access
 
 | To stop | |

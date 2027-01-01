@@ -1175,6 +1175,32 @@ asyncio.run(main())
         check(not [i for i in self.admin("GET", "invitations")["invitations"] if i["blueprint_name"] == "old"], "its invitations")
         check(self.admin("GET", f"x509/certs/{serial_of(vic[0])}")["revocation"], "the certificate is still known")
 
+    @step("old invitations and accounts are deleted")
+    def old_records(self) -> None:
+        def sql(query: str) -> list[str]:
+            return self.dc("exec", "-T", "db", "psql", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "tinypki", "-c", query).stdout.split()
+
+        kept, unused = (self.invite("guests", **to_email("old@e2e.test"))["id"] for _ in range(2))
+        issued = [int(i) for i in sql("SELECT id FROM tinyinvitation WHERE status = 'ISSUED' AND account_id IS NULL ORDER BY id LIMIT 2")]
+        sql("INSERT INTO account (issuer, subject, provider_name, username, blocked, created_at, last_sign_in_at) SELECT 'https://old.test', name, "
+            "'Old', name, name = 'blocked', now(), now() - days * interval '1 day' FROM (VALUES ('gone', 400), ('blocked', 400), ('recent', 300), "
+            "('has-invitation', 400)) AS v (name, days)")
+        sql(f"UPDATE tinyinvitation SET expires_at = now() - interval '400 days' WHERE id IN ({unused}, {issued[0]}, {issued[1]})")
+        sql(f"UPDATE tinyinvitation SET account_id = (SELECT id FROM account WHERE username = 'has-invitation') WHERE id = {issued[0]}")
+        # the index gets its real date back below
+        ended = f"serial_no = (SELECT serial_no FROM tinyinvitation WHERE id = {issued[1]})"
+        serial, date = sql(f"SELECT serial_no, to_char(time_not_after, 'YYYY-MM-DD\"T\"HH24:MI:SS') FROM certificate WHERE {ended}")[0].split("|")
+        sql(f"UPDATE certificate SET time_not_after = now() - interval '400 days' WHERE serial_no = '{serial}'")
+        self.dc("exec", "-T", "-w", "/webapp", "webapp", "python3", "-c", "from app.internal.records import _prune; _prune()")
+        sql(f"UPDATE certificate SET time_not_after = '{date}' WHERE serial_no = '{serial}'")
+        left = {int(i) for i in sql(f"SELECT id FROM tinyinvitation WHERE id IN ({kept}, {unused}, {issued[0]}, {issued[1]})")}
+        check(left == {kept, issued[0]}, f"invitations: {left} of {kept}, {unused}, {issued}")
+        accounts = set(sql("SELECT username FROM account WHERE provider_name = 'Old'"))
+        check(accounts == {"blocked", "recent", "has-invitation"}, f"accounts: {accounts}")
+        sql(f"UPDATE tinyinvitation SET account_id = NULL WHERE id = {issued[0]}")
+        sql("DELETE FROM account WHERE provider_name = 'Old'")
+        self.admin("DELETE", f"invitations/{kept}", 204)
+
     @step("webhooks about certificates that expire soon, and expiry dates apart from each other")
     def expiry(self) -> None:
         mock = Http(MOCK_URL, self.https.cafile)

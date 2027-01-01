@@ -238,6 +238,10 @@ TINYPKI_REDEEM_RATE_LIMIT = int(get_env_var("TINYPKI_REDEEM_RATE_LIMIT", "30"))
 # How many days the audit events are kept in the database (internal/audit.py); 0 keeps them forever
 TINYPKI_AUDIT_DAYS = int(get_env_var("TINYPKI_AUDIT_DAYS", "365"))
 
+# How many days invitations are kept after their certificate has expired, and accounts after their last sign-in
+# (internal/records.py); 0 keeps them forever
+TINYPKI_RECORDS_DAYS = int(get_env_var("TINYPKI_RECORDS_DAYS", "365"))
+
 # --- feature switches (internal/features.py) ---
 
 # For the whole installation: every request that would use a feature that is off is refused, whoever sends it
