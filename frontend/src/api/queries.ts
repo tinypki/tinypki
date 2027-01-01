@@ -27,7 +27,7 @@ export const useIndexStatus = () => useQuery({
     refetchInterval: REFRESH_INTERVAL_MS,
 });
 
-export function useCertificates(params: { search: string; page: number; cursor: string | null }) {
+export function useCertificates(params: { search: string; page: number; cursor: string | null; status: string[]; blueprint: string[] }) {
     const query = new URLSearchParams({page_no: String(params.page)});
 
     if (params.search) {
@@ -37,6 +37,9 @@ export function useCertificates(params: { search: string; page: number; cursor: 
     if (params.cursor) {
         query.set("cursor", params.cursor);
     }
+
+    params.status.forEach((value) => query.append("status", value));
+    params.blueprint.forEach((value) => query.append("blueprint", value));
 
     return useQuery({
         queryKey: ["certificates", query.toString()],
@@ -62,11 +65,18 @@ export const useCAExpiryWebhook = (enabled: boolean) => useQuery({
     enabled,
 });
 
-export const useInvitations = () => useInfiniteQuery({
-    queryKey: ["invitations"],
-    queryFn: async ({pageParam}) => (await request<{ invitations: Invitation[] }>(
-        "GET", `/api/invitations${pageParam === null ? "" : `?before_id=${pageParam}`}`,
-    )).invitations,
+export const useInvitations = ({search, status, blueprint}: { search: string; status: string[]; blueprint: string[] }) => useInfiniteQuery({
+    queryKey: ["invitations", search, status, blueprint],
+    queryFn: async ({pageParam}) => {
+        const query = new URLSearchParams([
+            ...(search ? [["search", search]] : []),
+            ...status.map((value) => ["status", value]),
+            ...blueprint.map((value) => ["blueprint", value]),
+            ...(pageParam === null ? [] : [["before_id", String(pageParam)]]),
+        ]);
+        return (await request<{ invitations: Invitation[] }>("GET", `/api/invitations?${query}`)).invitations;
+    },
+    placeholderData: keepPreviousData,
     initialPageParam: null as number | null,
     getNextPageParam: (last) => last.length < INVITATIONS_PER_PAGE ? undefined : last[last.length - 1].id,
     refetchInterval: REFRESH_INTERVAL_MS,
