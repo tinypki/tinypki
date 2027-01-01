@@ -29,7 +29,7 @@ from .internal.step_admin import keep_renewal_off
 from .stepapi.ca_fingerprint import StepCARootMismatch, is_root_mismatch, write_ca_bundle
 from .internal.exc import TinyPKIError, TinyPKIErrorReason, describe_validation_errors, http_error_response
 from .routers import public_api_proxy, public_api_redeem, api_x509, api_blueprints, api_invitations, api_admins, \
-    api_accounts, api_identity_providers, api_provisioners, api_services, api_session, api_webhooks, public_docs, step_ca
+    api_accounts, api_identity_providers, api_people, api_provisioners, api_services, api_session, api_webhooks, public_docs, step_ca
 from .version import VERSION
 
 
@@ -245,7 +245,7 @@ app.include_router(public_api_redeem.router)
 
 # API for authenticated users
 for module in (api_x509, api_blueprints, api_invitations, api_admins, api_accounts, api_identity_providers,
-               api_provisioners, api_services, api_session, api_webhooks, step_ca):
+               api_people, api_provisioners, api_services, api_session, api_webhooks, step_ca):
     app.include_router(module.router, responses=AUTH_ERRORS)
 
 

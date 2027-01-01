@@ -5,7 +5,7 @@ import type {
     AccessGroup, AccessRule, Account, Admin, Authority, Blueprint, BlueprintSettings, CertificateDetails, CertificateList, CreatedInvitation, CRLStatus,
     ExpiryWebhook,
     IdentityProvider, IdentityProviderSettings, IdentityProviderTest, IdentityProviderUsage, IndexStatus, Invitation, InvitationCreate,
-    InvitationOptions, Me, NamePolicy, NamePolicyResponse, PanelRole, Provisioner, ProvisionerCreate, ProvisionerUpdate,
+    InvitationOptions, Me, NamePolicy, NamePolicyResponse, PanelRole, Person, Provisioner, ProvisionerCreate, ProvisionerUpdate,
     Service, ServiceAccess, ServiceSettings,
     StepAdmin, StepAdminType, StepCAStatus, StepProvisioner, StepProvisionerDetails, SuperAdminLogin, WebhookSettings,
 } from "./types";
@@ -276,6 +276,18 @@ export const useSetAccountBlocked = () => useApiMutation(
     ({id, blocked}: { id: number; blocked: boolean }) =>
         request<void>("POST", `/api/accounts/${id}/${blocked ? "block" : "unblock"}`),
     ["accounts", "certificate", "certificates", "invitations", "admins"],
+);
+
+export const usePerson = (name: string) => useQuery({
+    queryKey: ["person", name],
+    queryFn: () => request<Person>("GET", `/api/people/${enc(name)}`),
+    // it's what the administrator confirms
+    gcTime: 0,
+});
+
+export const useEndAccess = () => useApiMutation(
+    (name: string) => request<void>("POST", `/api/people/${enc(name)}/end-access`),
+    ["person", "admins", "invitations", "accounts", "certificates", "certificate"],
 );
 
 export const useRemoveAdmin = () => useApiMutation(

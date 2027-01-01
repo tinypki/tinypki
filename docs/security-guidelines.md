@@ -28,7 +28,7 @@
    and pass the verified client certificate in the `X-TinyPKI-Proxy` header; `webapp` trusts whoever knows the token. The token of
    `portal-dmz` opens only what the portal offers. The panel's token opens everything, so never give it to a reverse proxy that
    faces the Internet.
-6. Removing a TinyPKI administrator revokes their certificates, and an administrator invitation is refused while
+6. Removing a TinyPKI administrator revokes their certificates for the panel, and an administrator invitation is refused while
    valid certificates with the same name exist: administrators are recognized by the alternative names in their certificate.
    Only certificates of provisioners allowed for signing in count, by default those of `tinypki`, whose key only TinyPKI
    has. Allow another one only if everybody who knows its password may be an administrator of TinyPKI.
