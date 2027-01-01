@@ -3,15 +3,14 @@ Everything that somebody has access with, and ending all of it. There are no rec
 certificates with one name (an alternative one, as everywhere), the accounts that obtained them or have that e-mail address, and
 the invitations that could still be redeemed.
 """
-import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
 
 from sqlmodel import Session, col, or_, select
 
-from .account_revocation import prevent_new_certificates, revoke_all
-from .admins import (ISSUING_TIME, certificates_by_identity, find_admin, get_removable_admin, invitation_identities,
+from .account_revocation import prevent_new_certificates, revoke_all, wait_until_issued
+from .admins import (certificates_by_identity, find_admin, get_removable_admin, invitation_identities,
                      is_panel_certificate, list_admins, normalize_identity, remove_admin)
 from .exc import TinyPKIError, TinyPKIErrorReason
 from .invitation_logic import delete_invitation
@@ -64,17 +63,6 @@ def check_may_end_access(session: Session, person: Person) -> None:
         raise TinyPKIError(403, TinyPKIErrorReason.PANEL_USER_PROTECTED)
 
 
-def _is_being_issued(session: Session, person: Person, now: datetime) -> bool:
-    """Something that the person is about to get, or got a moment ago and isn't in the index yet."""
-    accounts = [a.id for a in person.accounts]
-    under_way = session.exec(select(TinyInvitation).where(
-        or_(col(TinyInvitation.status) == InvitationStatus.LOCKED,
-            (col(TinyInvitation.status) == InvitationStatus.ISSUED)
-            & col(TinyInvitation.serial_no).not_in(select(Certificate.serial_no))),
-        TinyInvitation.expires_at > now - ISSUING_TIME)).all()
-    return any(i.account_id in accounts or is_for(i, person.name) for i in under_way)
-
-
 def _check_somebody_can_sign_in(session: Session, person: Person, now: datetime) -> None:
     """
     That the person doesn't have the only certificates of administrators. get_removable_admin() looks at one name, but an account may
@@ -120,12 +108,7 @@ async def end_access(session: Session, name: str) -> Ended:
             if e.reason is not TinyPKIErrorReason.UNABLE_TO_DELETE_RESOURCE_HAS_DEPENDENCIES:
                 raise
 
-    for _ in range(20):
-        if not _is_being_issued(session, person, utc_now()):
-            break
-        session.rollback()
-        await asyncio.sleep(0.5)
-
+    await wait_until_issued(session, lambda i: i.account_id in account_ids or is_for(i, person.name))
     serials = [c.serial_no for c in find_person(session, person.name, utc_now()).certificates]
     await revoke_all(session, serials, RevocationReason.affiliationChanged)
 

@@ -4,7 +4,7 @@ from typing import Iterable, Optional
 
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-from sqlalchemy import true
+from sqlalchemy import ColumnElement, true
 from sqlmodel import Session, and_, or_, select, col
 
 from .exc import TinyPKIError, TinyPKIErrorReason
@@ -233,20 +233,23 @@ def admin_certificates(session: Session, identity: str, now: datetime) -> list[C
     return certificates_by_identity(session, [identity], now)[normalize_identity(identity)]
 
 
+def under_way(now: datetime) -> ColumnElement[bool]:
+    """Invitations whose certificate is being issued at this moment, or was a moment ago and isn't in the index yet."""
+    return and_(
+        or_(col(TinyInvitation.status) == InvitationStatus.LOCKED,
+            and_(col(TinyInvitation.status) == InvitationStatus.ISSUED,
+                 col(TinyInvitation.serial_no).not_in(
+                     select(Certificate.serial_no).where(col(Certificate.provisioner_name).is_not(None))))),
+        col(TinyInvitation.expires_at) > now - ISSUING_TIME)
+
+
 def being_issued(session: Session, identities: Iterable[str], now: datetime) -> bool:
     """
     Whether a certificate with one of the names that gives no access to the panel is being issued at this moment, or was a moment ago
     and isn't in the index yet.
     """
-    under_way = session.exec(select(TinyInvitation).where(
-        col(TinyInvitation.grants_role).is_(None),
-        or_(col(TinyInvitation.status) == InvitationStatus.LOCKED,
-            and_(col(TinyInvitation.status) == InvitationStatus.ISSUED,
-                 col(TinyInvitation.serial_no).not_in(
-                     select(Certificate.serial_no).where(col(Certificate.provisioner_name).is_not(None))))),
-        TinyInvitation.expires_at > now - ISSUING_TIME)).all()
-
-    return any(set(identities) & set(invitation_identities(i.subject_alt_names)) for i in under_way)
+    found = session.exec(select(TinyInvitation).where(col(TinyInvitation.grants_role).is_(None), under_way(now))).all()
+    return any(set(identities) & set(invitation_identities(i.subject_alt_names)) for i in found)
 
 
 def list_serials(certificates: Iterable[Certificate]) -> str:

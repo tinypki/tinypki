@@ -1,16 +1,17 @@
 """Revoking the certificates that accounts of identity providers have obtained."""
 import asyncio
+from collections.abc import Callable
 
 import httpx
-from sqlmodel import Session, select, col
+from sqlmodel import Session, select
 
-from .admins import is_panel_certificate
+from .admins import is_panel_certificate, under_way
 from .util import utc_now
 from .exc import NoDefaultProvisioner, RevokeReqStalledError, TinyPKIError, TinyPKIErrorReason
 from .self_service import account_certificates, cancel_pending
 from .x509_revoke import common_revoke
 from ..dbmodels.index import Certificate
-from ..dbmodels.tinypki import Account, InvitationStatus, TinyInvitation
+from ..dbmodels.tinypki import Account, TinyInvitation
 from ..middleware import app_logger
 from ..stepapi.revoke import CertAlreadyRevokedError, RevocationReason
 
@@ -37,21 +38,28 @@ def split_by_panel_access(session: Session, account_ids: list[int]) -> tuple[lis
     return ordinary, panel
 
 
+async def wait_until_issued(session: Session, concerns: Callable[[TinyInvitation], bool]) -> None:
+    """
+    Before certificates are looked up to be revoked: until the ones that are being issued at this moment are in the index, where they
+    can be found. New ones have to be made impossible before.
+    """
+    for _ in range(20):
+        if not any(concerns(i) for i in session.exec(select(TinyInvitation).where(under_way(utc_now()))).all()):
+            return
+
+        session.rollback()
+        await asyncio.sleep(0.5)
+
+    app_logger.warning("A certificate is still being issued, or isn't in the index, and may have to be revoked later")
+
+
 async def revoke_account_certificates(session: Session, account_ids: list[int], *,
                                       except_panel_users: bool = False) -> list[str]:
     """
     Returns the serial numbers. New certificates have to be made impossible before. Stops at the first error; may be
     repeated then.
     """
-    for _ in range(20):
-        # a certificate that Step CA is issuing at this moment has to be revoked too
-        if not session.exec(select(TinyInvitation.id).where(
-                col(TinyInvitation.account_id).in_(account_ids), TinyInvitation.status == InvitationStatus.LOCKED,
-                TinyInvitation.expires_at > utc_now())).first():
-            break
-        session.rollback()
-        await asyncio.sleep(0.5)
-
+    await wait_until_issued(session, lambda i: i.account_id in account_ids)
     ordinary, panel = split_by_panel_access(session, account_ids)
     serials = ordinary if except_panel_users else ordinary + panel
     await revoke_all(session, serials, RevocationReason.affiliationChanged)
