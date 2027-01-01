@@ -624,6 +624,35 @@ asyncio.run(main())
             headers = site.request("GET", "/", cert=self.adm)[2]
             check(headers.get("Strict-Transport-Security") == expected, f"HSTS of {site.base}: {headers}")
 
+    def access_views(self) -> None:
+        """What the panel says about the access that was just tried. The service is for the groups staff and github."""
+        def serials(holders: dict, change: str | None = None) -> set[str]:
+            return {c["serial_no"] for c in holders["certificates"] if c["change"] == change}
+
+        janusz, grazyna, ann, partner, adm = (serial_of(c[0]) for c in (self.janusz, self.grazyna, self.ann_cert, self.partner, self.adm))
+        url = f"services/{urllib.parse.quote('Grafana / main', safe='')}/access"
+        now = self.admin("GET", url)
+        check(serials(now) >= {janusz, grazyna, ann} and not serials(now) & {partner, adm, serial_of(self.mallory[0])}, f"{now}")
+        check((now["count"], now["gain"], now["lose"]) == (len(now["certificates"]), 0, 0), f"{now}")
+        check(next(c["groups"] for c in now["certificates"] if c["serial_no"] == janusz) == ["staff"], f"why: {now}")
+        check(serials(self.admin("GET", "access-groups/staff/members")) == {janusz, grazyna}, "members")
+        self.admin("GET", "access-groups/missing/members", 404)
+
+        # nothing of this is saved
+        new = self.admin("POST", "services/preview", name="Grafana / main", groups=["staff"], collaborators=["partner@staff.test"],
+                         provisioners=["tinypki", "partners"])
+        check(serials(new) == {janusz, grazyna} and serials(new, "GAINS") == {partner} and ann in serials(new, "LOSES"), f"{new}")
+        check((new["count"], new["gain"]) == (3, 1), f"{new}")
+        new = self.admin("POST", "access-groups/preview", name="staff", rules=[{"identities": ["janusz@staff.test", "partner@staff.test"]}])
+        check((serials(new), serials(new, "GAINS"), serials(new, "LOSES")) == ({janusz}, {partner}, {grazyna}), f"{new}")
+        # the service doesn't accept the partners' provisioner
+        service = new["services"]["Grafana / main"]
+        check((service["gain"], service["lose"], serials(service, "LOSES")) == (0, 1, {grazyna}), f"{service}")
+        new = self.admin("POST", "access-groups/preview", rules=[{"blueprints": ["partners"]}])
+        check((serials(new, "GAINS"), new["services"]) == ({partner}, {}), f"{new}")
+        self.admin("POST", "access-groups/preview", 400, rules=[{"blueprints": ["missing"]}])
+        check(serials(self.admin("GET", url)) == serials(now), "nothing was saved")
+
     @step("services behind the reverse proxy: who gets in")
     def who_gets_in(self) -> None:
         page = {"Accept": "text/html"}
@@ -662,6 +691,7 @@ asyncio.run(main())
         check(self.status_of(self.mallory) == 401, "revoked")
         self.admin("DELETE", "access-groups/address", 204)
         check(self.access_of(self.janusz, self.grazyna, self.adm, self.ann_cert, self.zoe_cert, self.partner) == [200, 200, 403, 200, 403, 403], "groups")
+        self.access_views()
         self.allow(groups=["sales", "not-both"], collaborators=["partner@staff.test"])
         check(self.access_of(self.janusz, self.partner) == [403, 403], "a provisioner that isn't trusted, whatever the name")
         self.allow(groups=["sales", "not-both"], provisioners=["partners"])

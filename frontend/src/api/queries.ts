@@ -2,7 +2,7 @@ import {keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClien
 
 import {request} from "./client";
 import type {
-    AccessGroup, AccessRule, Account, Admin, Authority, Blueprint, BlueprintSettings, CertificateDetails, CertificateList, CreatedInvitation, CRLStatus,
+    AccessGroup, AccessRule, Account, Admin, Authority, Blueprint, BlueprintSettings, CertificateDetails, CertificateList, CreatedInvitation, CRLStatus, GroupPreview, Holders,
     ExpiryWebhook,
     IdentityProvider, IdentityProviderSettings, IdentityProviderTest, IdentityProviderUsage, IndexStatus, Invitation, InvitationCreate,
     InvitationOptions, Me, NamePolicy, NamePolicyResponse, PanelRole, Person, Provisioner, ProvisionerCreate, ProvisionerUpdate,
@@ -196,7 +196,24 @@ export const useCertificateServices = (serialNo: string) => useQuery({
     queryFn: async () => (await request<{ services: ServiceAccess[] }>("GET", `/api/x509/certs/${enc(serialNo)}/services`)).services,
 });
 
-const ACCESS = ["services", "access-groups", "certificate-services", "me"];
+/** Whose certificates give access to a service, or belong to an access group. */
+export const useHolders = (kind: "service" | "group", name: string) => useQuery({
+    queryKey: ["holders", kind, name],
+    queryFn: () => request<Holders>("GET", kind === "service" ? `/api/services/${enc(name)}/access` : `/api/access-groups/${enc(name)}/members`),
+    gcTime: 0,
+});
+
+/** They change nothing. */
+export const usePreviewService = () => useMutation({
+    mutationFn: (body: { name: string | null } & Pick<ServiceSettings, "collaborators" | "groups" | "provisioners">) =>
+        request<Holders>("POST", "/api/services/preview", body),
+});
+
+export const usePreviewAccessGroup = () => useMutation({
+    mutationFn: (body: { name: string | null; rules: AccessRule[] }) => request<GroupPreview>("POST", "/api/access-groups/preview", body),
+});
+
+const ACCESS = ["services", "holders", "access-groups", "certificate-services", "me"];
 
 export const useSaveService = () => useApiMutation(
     ({name, isNew, settings}: { name: string; isNew: boolean; settings: ServiceSettings }) => isNew

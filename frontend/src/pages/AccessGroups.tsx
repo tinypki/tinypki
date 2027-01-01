@@ -1,16 +1,17 @@
-import {DeleteOutlined, EditOutlined, PlusOutlined} from "@ant-design/icons";
+import {DeleteOutlined, EditOutlined, PlusOutlined, TeamOutlined} from "@ant-design/icons";
 import {Alert, App, Button, Card, Drawer, Flex, Form, Input, Select, Table, type TableColumnsType, Tooltip, Typography} from "antd";
 import {useState} from "react";
 
 import {
-    useAccessGroups, useBlueprints, useDeleteAccessGroup, useIdentityProviders, useSaveAccessGroup, useStepProvisioners,
+    useAccessGroups, useBlueprints, useDeleteAccessGroup, useIdentityProviders, usePreviewAccessGroup, useSaveAccessGroup, useStepProvisioners,
 } from "../api/queries";
 import type {AccessGroup} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
+import {HoldersDrawer, HoldersPreview} from "../components/Holders";
 import {Page, QueryError} from "../components/Page";
 import {Empty, Tags} from "../components/Tags";
 import {TurnedOffAlerts, useTurnedOff} from "../components/TurnedOff";
-import {describeRule, FIELD_ORDER, fromRuleForm, RULE_FIELDS, type RuleField, type RuleForm, toRuleForm} from "../lib/gateway";
+import {describeHolders, describeRule, FIELD_ORDER, fromRuleForm, RULE_FIELDS, type RuleField, type RuleForm, toRuleForm} from "../lib/gateway";
 
 interface FormValues {
     name: string;
@@ -81,6 +82,7 @@ function Conditions({rule, suggestions}: { rule: number; suggestions: Partial<Re
 function GroupForm({group, onSaved}: { group: AccessGroup | null; onSaved: () => void }) {
     const {message} = App.useApp();
     const save = useSaveAccessGroup();
+    const preview = usePreviewAccessGroup();
     const suggestions = useSuggestions();
     const [form] = Form.useForm<FormValues>();
     const rules = Form.useWatch("rules", form);
@@ -97,8 +99,17 @@ function GroupForm({group, onSaved}: { group: AccessGroup | null; onSaved: () =>
         }
     };
 
+    const showPreview = async () => {
+        try {
+            const {rules} = await form.validateFields([["rules"]], {recursive: true}) as FormValues;
+            await preview.mutateAsync({name: group?.name ?? null, rules: (rules ?? []).map(fromRuleForm)});
+        } catch {
+            // shown in the form or below it
+        }
+    };
+
     return (
-        <Form<FormValues> form={form} layout="vertical" onFinish={submit}
+        <Form<FormValues> form={form} layout="vertical" onFinish={submit} onValuesChange={() => preview.reset()}
                           initialValues={{name: group?.name, rules: group ? group.rules.map(toRuleForm) : [NEW_RULE]}}>
             <Form.Item name="name" label="Name" rules={[{required: true, whitespace: true}]}
                        extra="Services see it in the header Remote-Groups.">
@@ -127,6 +138,17 @@ function GroupForm({group, onSaved}: { group: AccessGroup | null; onSaved: () =>
                     <Alert type="info" showIcon title="Who sets O and OU?"
                            description="In certificates of a provisioner they are the same for everybody, as set in its certificate template. To tell collaborators apart, use blueprints."/>
                 )}
+                <Button onClick={() => void showPreview()} loading={preview.isPending} block>Show who would belong to it</Button>
+                {preview.error && <Alert type="error" showIcon title={preview.error.message}/>}
+                {preview.data && (
+                    <div>
+                        {Object.entries(preview.data.services).map(([name, holders]) => (
+                            <Alert key={name} type={holders.lose ? "warning" : "info"} showIcon style={{marginBottom: 12}}
+                                   title={`${name}: ${describeHolders(holders)}`}/>
+                        ))}
+                        <HoldersPreview holders={preview.data}/>
+                    </div>
+                )}
                 {save.error && <Alert type="error" showIcon title={save.error.message}/>}
                 <Button type="primary" htmlType="submit" loading={save.isPending} block>
                     {group ? "Save changes" : "Create group"}
@@ -143,6 +165,7 @@ export default function AccessGroups() {
     const turnedOff = useTurnedOff().includes("GATEWAY");
     const [editing, setEditing] = useState<{ open: boolean; group: AccessGroup | null }>({open: false, group: null});
     const [deleting, setDeleting] = useState<AccessGroup | null>(null);
+    const [showing, setShowing] = useState<string | null>(null);
     const close = () => setEditing((state) => ({...state, open: false}));
 
     const columns: TableColumnsType<AccessGroup> = [
@@ -159,9 +182,12 @@ export default function AccessGroups() {
         },
         {title: "Services", dataIndex: "services", render: (names: string[]) => names.length ? <Tags values={names}/> : <Empty/>},
         {
-            key: "actions", width: 100, fixed: "right",
+            key: "actions", width: 130, fixed: "right",
             render: (_, o) => (
                 <Flex>
+                    <Tooltip title="Who belongs to it now">
+                        <Button type="text" icon={<TeamOutlined/>} aria-label={`Members of ${o.name}`} onClick={() => setShowing(o.name)}/>
+                    </Tooltip>
                     <Tooltip title="Edit">
                         <Button type="text" icon={<EditOutlined/>} aria-label={`Edit ${o.name}`} disabled={turnedOff}
                                 onClick={() => setEditing({open: true, group: o})}/>
@@ -193,6 +219,7 @@ export default function AccessGroups() {
                     title={editing.group ? `Edit ${editing.group.name}` : "New access group"}>
                 <GroupForm group={editing.group} onSaved={close}/>
             </Drawer>
+            {showing !== null && <HoldersDrawer kind="group" name={showing} onClose={() => setShowing(null)}/>}
             <ConfirmModal open={!!deleting} title={`Delete access group ${deleting?.name}?`} okText="Delete"
                           expected={deleting?.name ?? ""} onClose={() => setDeleting(null)}
                           onConfirm={async () => {
