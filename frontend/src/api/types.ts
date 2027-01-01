@@ -77,6 +77,10 @@ export interface CertificateContents {
 }
 
 export interface CertificateDetails extends Certificate {
+    /** The names that decide about access. */
+    identities: string[];
+    /** null: not issued with TinyPKI, or the record has been deleted. */
+    invitation: { id: number; blueprint_name: string; self_service: boolean; created_by: string | null } | null;
     /** Who signed in with an identity provider to get it. */
     account: { id: number; name: string; provider_name: string; blocked: boolean } | null;
     /** null: TinyPKI can't read the certificate. */

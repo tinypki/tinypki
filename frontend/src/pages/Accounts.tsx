@@ -1,4 +1,4 @@
-import {StopOutlined, UnlockOutlined} from "@ant-design/icons";
+import {StopOutlined, UnlockOutlined, UserDeleteOutlined} from "@ant-design/icons";
 import {App, Button, Card, Flex, Input, Table, type TableColumnsType, Tag, Tooltip, Typography} from "antd";
 import {useState} from "react";
 import {Link} from "react-router";
@@ -7,6 +7,7 @@ import {ACCOUNTS_PER_PAGE, useAccounts, useSetAccountBlocked} from "../api/queri
 import type {Account} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
 import {Page, QueryError} from "../components/Page";
+import {EndAccessModal} from "../components/PersonAccess";
 import {Empty} from "../components/Tags";
 import {TimeText} from "../components/TimeText";
 
@@ -22,6 +23,7 @@ export default function Accounts() {
     const {data, error, isPending, refetch} = useAccounts({search, page});
     const setBlocked = useSetAccountBlocked();
     const [blocking, setBlocking] = useState<Account | null>(null);
+    const [ending, setEnding] = useState<string | null>(null);
 
     const unblock = async (account: Account) => {
         try {
@@ -60,7 +62,7 @@ export default function Accounts() {
                 : <Empty/>,
         },
         {
-            key: "actions", width: 100, fixed: "right",
+            key: "actions", width: 130, fixed: "right",
             // an account that was blocked because of wrong codes still has its certificates
             render: (_, o) => <Flex justify="end">
                 {o.blocked && <Tooltip title="Unblock">
@@ -70,6 +72,10 @@ export default function Accounts() {
                 {(!o.blocked || o.valid_certificates.length > 0) && <Tooltip title="Block and revoke certificates">
                     <Button type="text" danger icon={<StopOutlined/>} aria-label={`Block ${accountName(o)}`}
                             onClick={() => setBlocking(o)}/>
+                </Tooltip>}
+                {o.email && <Tooltip title="End this person's access: also other accounts, certificates and invitations">
+                    <Button type="text" danger icon={<UserDeleteOutlined/>} aria-label={`End the access of ${accountName(o)}`}
+                            onClick={() => setEnding(o.email)}/>
                 </Tooltip>}
             </Flex>,
         },
@@ -92,6 +98,7 @@ export default function Accounts() {
                        pagination={{current: page, total: data?.count, pageSize: ACCOUNTS_PER_PAGE, onChange: setPage,
                            showSizeChanger: false, hideOnSinglePage: true, style: {padding: "0 16px"}}}/>
             </Card>
+            {ending && <EndAccessModal names={[ending]} onClose={() => setEnding(null)}/>}
             {blocking && (
                 <ConfirmModal
                     open

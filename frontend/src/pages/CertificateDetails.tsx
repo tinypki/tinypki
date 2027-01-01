@@ -1,4 +1,4 @@
-import {ArrowLeftOutlined, StopOutlined} from "@ant-design/icons";
+import {ArrowLeftOutlined, StopOutlined, UserDeleteOutlined} from "@ant-design/icons";
 import {Alert, App, Button, Card, Checkbox, Descriptions, Flex, Form, Select, Skeleton, Typography} from "antd";
 import {useState} from "react";
 import {Link, useParams} from "react-router";
@@ -8,6 +8,7 @@ import type {CertificateDetails as Details} from "../api/types";
 import {CertificateDownloads, Contents, DESCRIPTIONS_PROPS, Mono} from "../components/CertificateContents";
 import {ConfirmModal} from "../components/ConfirmModal";
 import {Page, QueryError} from "../components/Page";
+import {EndAccessModal} from "../components/PersonAccess";
 import {ServiceAccessCard} from "../components/ServiceAccess";
 import {Empty, StatusTag, Tags} from "../components/Tags";
 import {TimeText} from "../components/TimeText";
@@ -65,6 +66,32 @@ function RevokeModal({cert, open, onClose}: { cert: Details; open: boolean; onCl
     );
 }
 
+function Origin({cert: {invitation, account}}: { cert: Details }) {
+    return (
+        <Card title="Where it's from">
+            {invitation
+                ? <Descriptions {...DESCRIPTIONS_PROPS} items={[
+                    {key: "blueprint", label: "Blueprint", children: invitation.blueprint_name},
+                    {
+                        key: "invitation", label: "Invitation",
+                        children: invitation.self_service
+                            ? "None: the account got it on its own"
+                            : `#${invitation.id}${invitation.created_by ? `, created by ${invitation.created_by}` : ""}`,
+                    },
+                    {
+                        key: "account", label: "Account",
+                        children: account
+                            ? `${account.name} (${account.provider_name})${account.blocked ? ", blocked" : ""}`
+                            : "None: nobody had to sign in",
+                    },
+                ]}/>
+                : <Typography.Text type="secondary">
+                    TinyPKI has no record of it. It was issued by Step CA without an invitation, or the record was old and has been deleted.
+                </Typography.Text>}
+        </Card>
+    );
+}
+
 function Sections({cert}: { cert: Details }) {
     const {data: me} = useMe();
     const {revocation} = cert;
@@ -100,6 +127,7 @@ function Sections({cert}: { cert: Details }) {
                         : <Alert type="warning" showIcon title="TinyPKI can't read the rest of this certificate"/>}
                 </Flex>
             </Card>
+            <Origin cert={cert}/>
             {me?.role === "ADMIN" && (
                 <ServiceAccessCard serialNo={cert.serial_no}
                                    valid={certificateStatus(cert).text === "Valid"}/>
@@ -135,19 +163,26 @@ export default function CertificateDetails() {
     const {serialNo = ""} = useParams();
     const {data: cert, error, refetch} = useCertificate(serialNo);
     const [revoking, setRevoking] = useState(false);
+    const [ending, setEnding] = useState(false);
 
     return (
         <Flex vertical gap={12}>
             <Link to="/certificates"><ArrowLeftOutlined/> Certificates</Link>
             <Page
                 title={cert ? certificateTitle(cert) : "Certificate"}
-                actions={cert && !cert.revocation && (
-                    <Button danger icon={<StopOutlined/>} onClick={() => setRevoking(true)}>Revoke</Button>
-                )}
+                actions={cert && <>
+                    {cert.identities.length > 0 && (
+                        <Button icon={<UserDeleteOutlined/>} onClick={() => setEnding(true)}>End this person&apos;s access</Button>
+                    )}
+                    {!cert.revocation && (
+                        <Button danger icon={<StopOutlined/>} onClick={() => setRevoking(true)}>Revoke</Button>
+                    )}
+                </>}
             >
                 <QueryError error={error} onRetry={() => void refetch()}/>
                 {cert ? <Sections cert={cert}/> : !error && <Skeleton active/>}
                 {cert && <RevokeModal cert={cert} open={revoking} onClose={() => setRevoking(false)}/>}
+                {cert && ending && <EndAccessModal names={cert.identities} onClose={() => setEnding(false)}/>}
             </Page>
         </Flex>
     );
