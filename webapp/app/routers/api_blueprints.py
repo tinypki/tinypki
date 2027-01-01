@@ -1,9 +1,7 @@
 from typing import Annotated, Optional
 
-import psycopg2
 from fastapi import APIRouter, Body, Depends, Path, Request
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from ..dbmodels.tinypki import AdminRole, IdentityProvider, TinyBlueprint, TinyJWKProvisioner, SubjectMode, KeygenFlow
@@ -11,6 +9,7 @@ from ..dependencies import get_session
 from ..internal.access import is_operator, operator_access
 from ..internal.admins import sign_in_provisioners
 from ..internal.api_examples import errors, examples
+from ..internal.audit import audit
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.duration import SPREAD_PART, is_spread, parse_duration
 from ..internal.expiry_webhooks import ExpiryWebhook
@@ -18,7 +17,9 @@ from ..internal.features import Feature, check_any_enabled, check_kind_enabled
 from ..internal.gateway import check_not_in_groups
 from ..internal.identity import ATTRIBUTES
 from ..internal.key_spec import DEFAULT_KEY_ALGORITHM, SUPPORTED_KEY_ALGORITHMS
+from ..internal.records import delete_blueprint_records
 from ..internal.self_service import SelfService
+from ..internal.util import utc_now
 from ..internal.validators import Duration, GoDuration, ObjectName
 
 router = APIRouter()
@@ -250,17 +251,22 @@ def route_api_update_blueprint(
 
 
 @router.delete("/api/blueprints/{name:path}", status_code=204, summary="Delete a blueprint",
-               responses=errors((400, TinyPKIErrorReason.UNABLE_TO_DELETE_RESOURCE_HAS_DEPENDENCIES),
+               responses=errors((400, (TinyPKIErrorReason.UNABLE_TO_DELETE_RESOURCE_HAS_DEPENDENCIES,
+                                       "The blueprint still has 3 valid certificates and 1 pending invitation.")),
                                 (404, TinyPKIErrorReason.OBJECT_NOT_FOUND)))
-def route_api_delete_blueprint(name: BlueprintName, session: Session = Depends(get_session)):
-    """Blueprints with invitations, or in rules of access groups, can't be deleted."""
-    blueprint = _get_blueprint(session, name)
-    check_not_in_groups(session, "blueprints", name)
+def route_api_delete_blueprint(name: BlueprintName, request: Request, session: Session = Depends(get_session)):
+    """
+    Its closed invitations are deleted with it: redeemed ones whose certificate has expired or is revoked, and ones that can't be
+    redeemed any more. Not possible while it has valid certificates or pending invitations, or is in rules of access groups.
+    """
+    # locked: adding an invitation waits for this
+    blueprint = session.get(TinyBlueprint, name, with_for_update=True)
 
-    try:
-        session.delete(blueprint)
-        session.commit()
-    except IntegrityError as e:
-        if isinstance(e.orig, psycopg2.errors.IntegrityError):
-            raise TinyPKIError(400, TinyPKIErrorReason.UNABLE_TO_DELETE_RESOURCE_HAS_DEPENDENCIES)
-        raise
+    if not blueprint:
+        raise TinyPKIError(404, TinyPKIErrorReason.OBJECT_NOT_FOUND)
+
+    check_not_in_groups(session, "blueprints", name)
+    deleted = delete_blueprint_records(session, name, utc_now())
+    session.delete(blueprint)
+    session.commit()
+    audit("Blueprint deleted", name=name, deleted_invitations=deleted, by=request.state.auth_client_cert["identity"])

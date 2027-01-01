@@ -365,7 +365,10 @@ export default function Blueprints() {
                         message.success("Blueprint deleted");
                     }}
                 >
-                    <Typography.Paragraph>A blueprint that has been used for an invitation can't be deleted.</Typography.Paragraph>
+                    <Typography.Paragraph>
+                        Its invitations that were redeemed or can't be any more are deleted, too. This isn't possible while it has
+                        valid certificates or pending invitations, or an access group has a rule with it.
+                    </Typography.Paragraph>
                 </ConfirmModal>
             )}
         </Page>
