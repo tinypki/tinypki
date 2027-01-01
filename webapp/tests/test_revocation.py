@@ -8,7 +8,12 @@ from sqlalchemy.dialects import postgresql
 from app.dbmodels.index import Certificate
 from app.dbmodels.tinypki import AdminRole, TinyAdmin, TinyInvitation
 from app.internal import account_revocation
-from app.routers import api_admins
+from app.internal.exc import TinyPKIError, TinyPKIErrorReason
+from app.internal.people import Ended
+from app.routers import api_admins, api_people
+
+
+REQUEST = SimpleNamespace(state=SimpleNamespace(auth_client_cert={"identity": "ben", "role": AdminRole.ADMIN}))
 
 
 class IssuingSession:
@@ -79,6 +84,49 @@ def test_removing_a_panel_user_waits_for_their_certificate(monkeypatch, waited):
     }.items():
         monkeypatch.setattr(api_admins, name, replacement)
 
-    request = SimpleNamespace(state=SimpleNamespace(auth_client_cert={"identity": "ben"}))
-    asyncio.run(api_admins.route_api_remove_admin("anna", request, session))
+    asyncio.run(api_admins.route_api_remove_admin("anna", REQUEST, session))
     assert (len(waited), revoked, removed) == (2, ["1"], ["anna"])
+
+
+def test_access_to_the_panel_is_taken_from_one_at_a_time(monkeypatch):
+    administrators, yielded = {"anna", "ben", "carl", "dora"}, asyncio.sleep
+
+    def check(_session, identity, _now):
+        if administrators == {identity}:
+            raise TinyPKIError(400, TinyPKIErrorReason.LAST_ADMIN)
+        return TinyAdmin(identity=identity, role=AdminRole.ADMIN)
+
+    async def revoke_all(*_):
+        for _ in range(5):
+            await yielded(0)
+
+    async def end_access(session, name):
+        check(session, name, None)
+        await revoke_all()
+        administrators.remove(name)
+        return Ended([], [], [])
+
+    def set_role(session, identity, role, _now):
+        check(session, identity, None)
+        administrators.remove(identity)
+        return TinyAdmin(identity=identity, role=role)
+
+    for name, replacement in {
+        "get_removable_admin": check, "cancel_admin_invitations": lambda *_: [], "admin_certificates": lambda *_: [],
+        "revoke_all": revoke_all, "remove_admin": lambda _session, identity, _now: administrators.remove(identity), "set_role": set_role,
+        "audit": lambda *_, **_details: None,
+    }.items():
+        monkeypatch.setattr(api_admins, name, replacement)
+
+    monkeypatch.setattr(api_people, "end_access", end_access)
+    monkeypatch.setattr(api_people, "audit", lambda *_, **_details: None)
+
+    async def all_at_once():
+        return await asyncio.gather(
+            api_admins.route_api_remove_admin("anna", REQUEST, IssuingSession()),
+            api_people.route_api_end_access("ben", REQUEST, IssuingSession()),
+            api_admins.route_api_set_role("carl", api_admins.RoleRequest(role=AdminRole.OPERATOR), REQUEST, IssuingSession()),
+            api_admins.route_api_remove_admin("dora", REQUEST, IssuingSession()), return_exceptions=True)
+
+    errors = [e for e in asyncio.run(all_at_once()) if e]
+    assert [e.reason for e in errors] == [TinyPKIErrorReason.LAST_ADMIN] and len(administrators) == 1

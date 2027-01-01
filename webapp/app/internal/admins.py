@@ -1,4 +1,5 @@
 """Users of the panel (administrators and operators): identities matched against client certificates."""
+import asyncio
 from datetime import datetime, timedelta
 from typing import Iterable, Optional
 
@@ -15,6 +16,11 @@ from ..dbmodels.tinypki import AdminRole, InvitationStatus, TinyAdmin, TinyInvit
 
 # An invitation may expire while its certificate is being issued, which never takes this long
 ISSUING_TIME = timedelta(minutes=5)
+
+# Taking access to the panel from somebody, one at a time, from the check that another administrator can still sign in until it's done:
+# two of them at once could be that other one for each other. Not a lock of the database, because revoking certificates in between
+# commits. There is only one process.
+taking_access = asyncio.Lock()
 
 
 def normalize_identity(identity: str) -> str:
@@ -127,7 +133,7 @@ def get_removable_admin(session: Session, identity: str, now: datetime) -> TinyA
 
 
 def set_role(session: Session, identity: str, role: AdminRole, now: datetime) -> TinyAdmin:
-    """Applies at once to all certificates and pending invitations of the user."""
+    """Applies at once to all certificates and pending invitations of the user. The caller holds taking_access."""
     admin = session.get(TinyAdmin, normalize_identity(identity))
 
     if admin and admin.role is role:
@@ -142,6 +148,7 @@ def set_role(session: Session, identity: str, role: AdminRole, now: datetime) ->
 
 
 def remove_admin(session: Session, identity: str, now: datetime) -> None:
+    """The caller holds taking_access, since before it revoked the user's certificates."""
     session.delete(get_removable_admin(session, identity, now))
     session.commit()
 
