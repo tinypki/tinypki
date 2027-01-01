@@ -156,6 +156,23 @@ export interface Admin {
     valid_certificates: string[];
 }
 
+/** What somebody has access with; see webapp/app/internal/people.py. */
+export interface Person {
+    name: string;
+    panel_role: PanelRole | null;
+    certificates: {
+        serial_no: string;
+        subject_alt_names: string[];
+        provisioner_name: string | null;
+        blueprint: string | null;
+        time_not_after: Timestamp;
+        /** Gives access to the panel. */
+        panel: boolean;
+    }[];
+    accounts: { id: number; name: string; provider_name: string; blocked: boolean }[];
+    invitations: { id: number; blueprint_name: string; expires_at: Timestamp; panel: boolean }[];
+}
+
 export interface RequiredSignIn {
     provider: string;
     username: string | null;

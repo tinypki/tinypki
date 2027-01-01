@@ -1114,9 +1114,31 @@ asyncio.run(main())
         self.admin("PUT", "blueprints/for-services", **settings)
         account = self.admin("GET", "accounts?search=uma@")["accounts"][0]["id"]
         self.admin("POST", f"accounts/{account}/block", 403, self.olga)
-        self.admin("POST", f"accounts/{account}/block", 204)
-        self.admin("POST", "x509/revoke", serial_no=serial_of(invited[0]), reason="superseded")
+
+        # removing them from the panel leaves the rest
+        pending = self.invite("for-services", **to_email("uma@e2e.test"))
         self.admin("DELETE", "admins/uma@e2e.test", 204)
+        person = self.admin("GET", "people/uma@e2e.test")
+        check((person["panel_role"], {c["serial_no"] for c in person["certificates"]}, [a["id"] for a in person["accounts"]],
+               [i["id"] for i in person["invitations"]])
+              == (None, {serial_of(invited[0]), serial_of(own[0])}, [account], [pending["id"]]), f"{person}")
+        check({c["blueprint"] for c in person["certificates"]} == {"for-services"}, f"{person}")
+
+        # a panel user again, and then all of it at once
+        code = self.invite("operators", **uma)["redeem_code"]
+        panel = redeem_client_side(self.https, self.workdir, code, "uma-panel2", "/", "email:uma@e2e.test")
+        check(code_of(self.admin("POST", "people/uma@e2e.test/end-access", 403, self.olga)) == "PANEL_USER_PROTECTED", "by an operator")
+        check(code_of(self.admin("POST", "people/tinyadmin/end-access", 400)) == "LAST_ADMIN", "the last administrator")
+        self.admin("POST", "people/UMA@e2e.test/end-access", 204)
+        empty = self.admin("GET", "people/uma@e2e.test")
+        check((empty["certificates"], empty["invitations"], empty["panel_role"]) == ([], [], None), f"{empty}")
+        check([a["blocked"] for a in empty["accounts"]] == [True], f"{empty}")
+        for cert in (panel, invited, own):
+            status, content, _ = self.https.request("GET", "/api/me", cert=cert)
+            check(status == 401 and b"CLIENT_CERT_REVOKED" in content, f"revoked: {status} {content[:200]!r}")
+        self.https.json("POST", "/public/api/redeem/init", body={"redeem_code": pending["redeem_code"]}, expect=403)
+        check("uma@e2e.test" not in [a["identity"] for a in self.admin("GET", "admins")["admins"]], "not a panel user")
+        self.admin("POST", "people/nobody@e2e.test/end-access", 204)
 
     @step("webhooks about certificates that expire soon, and expiry dates apart from each other")
     def expiry(self) -> None:

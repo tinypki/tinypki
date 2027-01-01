@@ -1,23 +1,21 @@
 from datetime import datetime
 from typing import Annotated, Optional
 
-import httpx
 from fastapi import APIRouter, Depends, Path, Request
 from pydantic import BaseModel, Field
 from sqlmodel import Session
 
 from ..dbmodels.tinypki import AdminRole
 from ..dependencies import get_session
+from ..internal.account_revocation import REVOCATION_ERRORS, revoke_all
 from ..internal.audit import audit
 from ..internal.admins import (list_admins, remove_admin, admin_certificates, certificates_by_identity,
                                get_removable_admin, set_role)
 from ..internal.api_examples import errors
-from ..internal.exc import NoDefaultProvisioner, RevokeReqStalledError, TinyPKIError, TinyPKIErrorReason
+from ..internal.exc import TinyPKIErrorReason
 from ..internal.invitation_logic import cancel_admin_invitations
-from ..internal.x509_revoke import common_revoke
 from ..internal.util import utc_now
-from ..middleware import app_logger
-from ..stepapi.revoke import CertAlreadyRevokedError, RevocationReason
+from ..stepapi.revoke import RevocationReason
 
 router = APIRouter()
 
@@ -78,16 +76,15 @@ def route_api_set_role(identity: Annotated[str, Path(examples=["anna-admin"])], 
                responses=errors(
                    (400, TinyPKIErrorReason.LAST_ADMIN),
                    (404, TinyPKIErrorReason.OBJECT_NOT_FOUND),
-                   (404, TinyPKIErrorReason.NO_DEFAULT_PROVISIONER),
-                   (500, TinyPKIErrorReason.REVOKE_REQ_STALLED),
-                   (502, TinyPKIErrorReason.REVOKE_GENERIC_ERR),
+                   *REVOCATION_ERRORS,
                ))
 async def route_api_remove_admin(identity: Annotated[str, Path(examples=["anna-admin"])],
                                  request: Request, session: Session = Depends(get_session)):
     """
-    Their valid certificates are revoked (reason: privilegeWithdrawn), so that they can't come back to life if the
+    Their valid certificates for the panel are revoked (reason: privilegeWithdrawn), so that they can't come back to life if the
     same name is invited again. Invitations to the panel with their name that haven't been redeemed are deleted for the
-    same reason. The last administrator with a valid certificate can't be removed.
+    same reason. Certificates with their name from provisioners that aren't allowed for signing in stay valid: see
+    `POST /api/people/{name}/end-access` for ending all access. The last administrator with a valid certificate can't be removed.
     """
     now = utc_now()
     admin = get_removable_admin(session, identity, now)
@@ -96,21 +93,7 @@ async def route_api_remove_admin(identity: Annotated[str, Path(examples=["anna-a
     serials = [c.serial_no for c in admin_certificates(session, admin.identity, now)]
 
     # before the removal: if a certificate can't be revoked, the administrator stays and it can be tried again
-    for serial_no in serials:
-        try:
-            await common_revoke(session, serial_no, RevocationReason.privilegeWithdrawn)
-        except CertAlreadyRevokedError:
-            pass
-        except NoDefaultProvisioner:
-            raise TinyPKIError(404, TinyPKIErrorReason.NO_DEFAULT_PROVISIONER)
-        except RevokeReqStalledError:
-            raise TinyPKIError(500, TinyPKIErrorReason.REVOKE_REQ_STALLED)
-        except TinyPKIError:
-            raise
-        except (RuntimeError, httpx.HTTPError) as e:
-            app_logger.exception("Unable to revoke an administrator's certificate", serial_no=serial_no, exc_info=e)
-            raise TinyPKIError(502, TinyPKIErrorReason.REVOKE_GENERIC_ERR)
-
+    await revoke_all(session, serials, RevocationReason.privilegeWithdrawn)
     remove_admin(session, admin.identity, now)
     audit("Panel user removed", identity=admin.identity, revoked_certificates=serials,
           deleted_invitations=cancelled,

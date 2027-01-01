@@ -1,23 +1,75 @@
 import {DeleteOutlined, PlusOutlined} from "@ant-design/icons";
-import {App, Button, Card, Flex, Select, Table, type TableColumnsType, Tag, Tooltip, Typography} from "antd";
+import {App, Button, Card, Checkbox, Flex, Form, Select, Table, type TableColumnsType, Tag, Tooltip, Typography} from "antd";
 import {useState} from "react";
 import {Link} from "react-router";
 
-import {useAdmins, useBlueprints, useMe, useRemoveAdmin, useSetRole} from "../api/queries";
+import {useAdmins, useBlueprints, useEndAccess, useMe, usePerson, useRemoveAdmin, useSetRole} from "../api/queries";
 import type {Admin, PanelRole} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
 import {InvitationDrawer} from "../components/InvitationDrawer";
 import {Page, QueryError} from "../components/Page";
+import {AccessList} from "../components/PersonAccess";
 import {ROLES} from "../components/Tags";
 import {TimeText} from "../components/TimeText";
 import {TurnedOffAlerts, useTurnedOff} from "../components/TurnedOff";
+
+function RemoveModal({admin, onClose}: { admin: Admin; onClose: () => void }) {
+    const {message} = App.useApp();
+    const removeAdmin = useRemoveAdmin();
+    const endAccess = useEndAccess();
+    const {data: person, error, refetch} = usePerson(admin.identity);
+    const [everything, setEverything] = useState(false);
+    // what removing the user from the panel leaves
+    const rest = {
+        certificates: person?.certificates.filter((o) => !o.panel) ?? [],
+        accounts: person?.accounts.filter((o) => !o.blocked) ?? [],
+        invitations: person?.invitations.filter((o) => !o.panel) ?? [],
+    };
+    const hasMore = rest.certificates.length > 0 || rest.accounts.length > 0 || rest.invitations.length > 0;
+
+    return (
+        <ConfirmModal
+            open
+            title={`Remove ${admin.identity} from the panel?`}
+            okText="Remove"
+            expected={admin.identity}
+            ready={!!person}
+            onClose={onClose}
+            onConfirm={async () => {
+                if (everything && hasMore) {
+                    await endAccess.mutateAsync(admin.identity);
+                    message.success("User removed, and all of their access ended");
+                } else {
+                    await removeAdmin.mutateAsync(admin.identity);
+                    message.success("User removed");
+                }
+            }}
+        >
+            <Typography.Paragraph>
+                Their certificates for this panel are revoked, so they stop working for services, too. Invitations to the panel
+                with this name that haven't been redeemed are deleted.
+            </Typography.Paragraph>
+            <QueryError error={error} onRetry={() => void refetch()}/>
+            {hasMore && (
+                <>
+                    <Typography.Paragraph>They also have access that has nothing to do with the panel:</Typography.Paragraph>
+                    <Form.Item extra={everything ? undefined : "For somebody who leaves. Otherwise they keep it."}>
+                        <Checkbox checked={everything} onChange={(e) => setEverything(e.target.checked)}>
+                            End this access, too
+                        </Checkbox>
+                    </Form.Item>
+                    <AccessList {...rest}/>
+                </>
+            )}
+        </ConfirmModal>
+    );
+}
 
 export default function Admins() {
     const {message, modal} = App.useApp();
     const {data: me} = useMe();
     const {data: blueprints} = useBlueprints();
     const {data, error, isPending, refetch} = useAdmins();
-    const removeAdmin = useRemoveAdmin();
     const setRole = useSetRole();
     const [inviting, setInviting] = useState(false);
     const [removing, setRemoving] = useState<Admin | null>(null);
@@ -102,24 +154,7 @@ export default function Admins() {
                        pagination={false}/>
             </Card>
             <InvitationDrawer open={inviting} panel onClose={() => setInviting(false)}/>
-            {removing && (
-                <ConfirmModal
-                    open
-                    title={`Remove ${removing.identity} from the panel?`}
-                    okText="Remove"
-                    expected={removing.identity}
-                    onClose={() => setRemoving(null)}
-                    onConfirm={async () => {
-                        await removeAdmin.mutateAsync(removing.identity);
-                        message.success("User removed");
-                    }}
-                >
-                    <Typography.Paragraph>
-                        Their valid certificates are revoked, so they stop working everywhere, not only in this
-                        panel. Invitations to the panel with this name that haven't been redeemed are deleted.
-                    </Typography.Paragraph>
-                </ConfirmModal>
-            )}
+            {removing && <RemoveModal admin={removing} onClose={() => setRemoving(null)}/>}
         </Page>
     );
 }

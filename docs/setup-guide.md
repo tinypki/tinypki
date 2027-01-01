@@ -549,9 +549,10 @@ once, also to certificates issued before. A client certificate signs in to the p
 Revoking a certificate in TinyPKI takes effect in the panel immediately, and at the [services](services.md) within 5 seconds. Revoking it
 with other tools takes a few seconds more. If TinyPKI
 can't read Step CA's database for 30 seconds, nobody can sign in or use a service (`503 INDEX_STALE`) until it works again, because
-revocations could be missing from the index. Removing an administrator revokes all of their valid certificates
+revocations could be missing from the index. Removing a panel user revokes all of their certificates for the panel
 (reason "privilege withdrawn") and deletes administrator invitations with their name that weren't redeemed, so neither
-works any more, also if the same name is invited again. The last administrator with a valid certificate can't be removed. Deleting an administrator invitation that
+works any more, also if the same name is invited again. Other certificates with the name, from a provisioner that isn't allowed for
+signing in, and accounts of identity providers stay as they are, unless you choose to end this access too, for somebody who leaves. The last administrator with a valid certificate can't be removed. Deleting an administrator invitation that
 wasn't redeemed also removes its identity, unless a valid certificate or another pending invitation stands for it.
 
 Who becomes a panel user depends on the blueprint's setting "Access to this panel" (`grants_role` in the API: `ADMIN`,
@@ -859,7 +860,8 @@ Certificates of panel users are never revoked together with a provider: remove t
 
 When somebody leaves, or no longer needs access:
 
-1. **Panel users:** if they are one, remove them on that page. This revokes the certificates they could sign in to the panel with.
+1. **Panel users:** if they are one, remove them on that page. This revokes the certificates they could sign in to the panel with. Choose
+   to end their other access too, and the rest of this list is done for everything with the same name or address.
 2. **Accounts:** if they signed in with an identity provider, block their account; every account, if they have several. This
    revokes all certificates it obtained and prevents new ones.
 3. **Invitations:** delete the ones for them that haven't been redeemed.
