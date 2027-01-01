@@ -15,9 +15,10 @@ from ..dbmodels.tinypki import Account, TinyInvitation
 from ..middleware import app_logger
 from ..stepapi.revoke import CertAlreadyRevokedError, RevocationReason
 
-# what revoke_account_certificates() can answer, for the API's documentation
+# what revoke_with_issuing() can answer, for the API's documentation
 REVOCATION_ERRORS = (
     (404, TinyPKIErrorReason.NO_DEFAULT_PROVISIONER),
+    (409, TinyPKIErrorReason.REVOKE_STILL_ISSUING),
     (500, TinyPKIErrorReason.REVOKE_REQ_STALLED),
     (502, TinyPKIErrorReason.REVOKE_GENERIC_ERR),
 )
@@ -38,19 +39,42 @@ def split_by_panel_access(session: Session, account_ids: list[int]) -> tuple[lis
     return ordinary, panel
 
 
-async def wait_until_issued(session: Session, concerns: Callable[[TinyInvitation], bool]) -> None:
-    """
-    Before certificates are looked up to be revoked: until the ones that are being issued at this moment are in the index, where they
-    can be found. New ones have to be made impossible before.
-    """
-    for _ in range(20):
-        if not any(concerns(i) for i in session.exec(select(TinyInvitation).where(under_way(utc_now()))).all()):
-            return
+async def _wait_until_issued(session: Session, concerns: Callable[[TinyInvitation], bool]) -> list[int]:
+    """Until the certificates that are being issued are in the index. Returns the invitations whose aren't after 10 seconds."""
+    waiting: list[int] = []
 
-        session.rollback()
-        await asyncio.sleep(0.5)
+    for attempt in range(21):
+        if attempt:
+            session.rollback()
+            await asyncio.sleep(0.5)
 
-    app_logger.warning("A certificate is still being issued, or isn't in the index, and may have to be revoked later")
+        waiting = [i.id for i in session.exec(select(TinyInvitation).where(under_way(utc_now()))).all() if concerns(i)]
+
+        if not waiting:
+            break
+
+    return waiting
+
+
+async def revoke_with_issuing(session: Session, concerns: Callable[[TinyInvitation], bool], find: Callable[[], list[str]],
+                              reason: RevocationReason) -> list[str]:
+    """
+    Revokes the certificates that find() returns the serial numbers of, once the ones of the invitations that it concerns have been
+    issued, too: they can't be found before. New ones have to be made impossible before. Returns the serial numbers.
+
+    If one still can't be found, the others are revoked nevertheless, and then it's an error: nobody may take the access for ended.
+    Stops at the first error; may be repeated then.
+    """
+    waiting = await _wait_until_issued(session, concerns)
+    serials = find()
+    await revoke_all(session, serials, reason)
+
+    if waiting:
+        app_logger.warning("Certificates that are still being issued couldn't be revoked", invitation_ids=waiting, revoked=serials)
+        raise TinyPKIError(409, TinyPKIErrorReason.REVOKE_STILL_ISSUING,
+                           f"{TinyPKIErrorReason.REVOKE_STILL_ISSUING.value} Invitations: {', '.join(f'#{i}' for i in waiting)}.")
+
+    return serials
 
 
 async def revoke_account_certificates(session: Session, account_ids: list[int], *,
@@ -59,11 +83,11 @@ async def revoke_account_certificates(session: Session, account_ids: list[int], 
     Returns the serial numbers. New certificates have to be made impossible before. Stops at the first error; may be
     repeated then.
     """
-    await wait_until_issued(session, lambda i: i.account_id in account_ids)
-    ordinary, panel = split_by_panel_access(session, account_ids)
-    serials = ordinary if except_panel_users else ordinary + panel
-    await revoke_all(session, serials, RevocationReason.affiliationChanged)
-    return serials
+    def find() -> list[str]:
+        ordinary, panel = split_by_panel_access(session, account_ids)
+        return ordinary if except_panel_users else ordinary + panel
+
+    return await revoke_with_issuing(session, lambda i: i.account_id in account_ids, find, RevocationReason.affiliationChanged)
 
 
 async def revoke_all(session: Session, serials: list[str], reason: RevocationReason) -> None:

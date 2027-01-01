@@ -19,6 +19,7 @@ class TinyPKIErrorReason(Enum):
     REVOKE_ALREADY_REVOKED = "The certificate is already revoked."
     REVOKE_REQ_STALLED = "The certificate revocation was successfully requested, although it doesn't appear in Step CA's database. This might be a bug."
     REVOKE_GENERIC_ERR = "Generic error when trying to revoke."
+    REVOKE_STILL_ISSUING = "A certificate is still being issued, so it couldn't be revoked. The others were. Try again in a few seconds."
     INVITATION_ALREADY_CREATED = "The requested invitation was already created."
     PROVISIONER_FAILED_LOGIN = "Failed to obtain JWK provisioner using the provided details."
     PROVISIONER_ALREADY_EXISTS = "This provisioner is already registered."

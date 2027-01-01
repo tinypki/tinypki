@@ -8,7 +8,7 @@ from sqlmodel import Session
 
 from ..dbmodels.tinypki import AdminRole
 from ..dependencies import get_session
-from ..internal.account_revocation import REVOCATION_ERRORS, revoke_all, wait_until_issued
+from ..internal.account_revocation import REVOCATION_ERRORS, revoke_with_issuing
 from ..internal.audit import audit
 from ..internal.admins import (list_admins, remove_admin, admin_certificates, certificates_by_identity,
                                get_removable_admin, invitation_identities, set_role, taking_access)
@@ -94,11 +94,10 @@ async def route_api_remove_admin(identity: Annotated[str, Path(examples=["anna-a
         name = get_removable_admin(session, identity, now).identity
         # first, so that no certificate is issued after the existing ones have been looked up
         cancelled = cancel_admin_invitations(session, name, now)
-        await wait_until_issued(session, lambda i: i.grants_role is not None and name in invitation_identities(i.subject_alt_names))
-        serials = [c.serial_no for c in admin_certificates(session, name, now)]
-
         # before the removal: if a certificate can't be revoked, the administrator stays and it can be tried again
-        await revoke_all(session, serials, RevocationReason.privilegeWithdrawn)
+        serials = await revoke_with_issuing(
+            session, lambda i: i.grants_role is not None and name in invitation_identities(i.subject_alt_names),
+            lambda: [c.serial_no for c in admin_certificates(session, name, now)], RevocationReason.privilegeWithdrawn)
         remove_admin(session, name, now)
 
     audit("Panel user removed", identity=name, revoked_certificates=serials,

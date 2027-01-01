@@ -7,9 +7,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
 
-from sqlmodel import Session, col, or_, select
+from sqlalchemy import ColumnElement
+from sqlmodel import Session, and_, col, or_, select
 
-from .account_revocation import prevent_new_certificates, revoke_all, wait_until_issued
+from .account_revocation import prevent_new_certificates, revoke_with_issuing
 from .admins import (certificates_by_identity, find_admin, get_removable_admin, invitation_identities,
                      is_panel_certificate, list_admins, normalize_identity, remove_admin)
 from .exc import TinyPKIError, TinyPKIErrorReason
@@ -38,13 +39,21 @@ def is_for(invitation: TinyInvitation, name: str) -> bool:
     return name in invitation_identities(invitation.subject_alt_names) or name in [normalize_identity(a) for a in addresses if a]
 
 
+def _obtained(certificates: list[Certificate]) -> ColumnElement[bool]:
+    """Accounts that obtained one of them."""
+    return col(Account.id).in_(select(TinyInvitation.account_id).where(
+        col(TinyInvitation.serial_no).in_([c.serial_no for c in certificates])))
+
+
 def find_person(session: Session, name: str, now: datetime) -> Person:
     name = normalize_identity(name)
     named = certificates_by_identity(session, [name], now, any_provisioner=True)[name]
+    # with the revoked ones, which end_access() may have revoked before it failed: it has to find the same accounts when it's repeated
+    ever_named = certificates_by_identity(session, [name], now, any_provisioner=True, include_revoked=True)[name]
     accounts = list(session.exec(select(Account).where(or_(
         col(Account.email) == name,
-        col(Account.id).in_(select(TinyInvitation.account_id).where(
-            col(TinyInvitation.serial_no).in_([c.serial_no for c in named]))),
+        _obtained(named),
+        and_(col(Account.blocked), _obtained(ever_named)),
     )).order_by(col(Account.id))).all())
     obtained = [c for certs in account_certificates(session, [a.id for a in accounts], now).values() for c in certs]
     pending = session.exec(select(TinyInvitation).where(
@@ -109,9 +118,9 @@ async def end_access(session: Session, name: str) -> Ended:
             if e.reason is not TinyPKIErrorReason.UNABLE_TO_DELETE_RESOURCE_HAS_DEPENDENCIES:
                 raise
 
-    await wait_until_issued(session, lambda i: i.account_id in account_ids or is_for(i, person.name))
-    serials = [c.serial_no for c in find_person(session, person.name, utc_now()).certificates]
-    await revoke_all(session, serials, RevocationReason.affiliationChanged)
+    serials = await revoke_with_issuing(
+        session, lambda i: i.account_id in account_ids or is_for(i, person.name),
+        lambda: [c.serial_no for c in find_person(session, person.name, utc_now()).certificates], RevocationReason.affiliationChanged)
 
     # deleting an invitation to the panel may have removed the user already
     if find_admin(session, [person.name]):
