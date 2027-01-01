@@ -15,6 +15,7 @@ from enum import Enum
 from typing import Optional
 from urllib.parse import urlsplit
 
+from .gateway import service_address
 from .gateway_config import problem_of
 from ..config import TINYPKI_GATEWAY_DIR, TINYPKI_SERVICES_PORT
 from ..dbmodels.tinypki import Service
@@ -157,7 +158,8 @@ def _check_upstream(service: Service) -> Check:
         with _upstream_socket(service, upstream.scheme, host, port) as sock:
             connection = http.client.HTTPConnection(host, port, timeout=TIMEOUT)
             connection.sock = sock
-            connection.request("GET", "/", headers={"Host": service.upstream_host or service.hostname, "User-Agent": "TinyPKI"})
+            # the same Host as in service.caddy.j2
+            connection.request("GET", "/", headers={"Host": service.upstream_host or service_address(service), "User-Agent": "TinyPKI"})
             status = connection.getresponse().status
     except _Stopped as e:
         return Check(name, e.result, e.message)
