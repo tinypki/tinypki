@@ -130,6 +130,8 @@ class TinyBlueprint(SQLModel, table=True):
     spread_expiry: bool = Field(default=True, sa_column_kwargs={"server_default": "true"})
     # who is told before its certificates expire; the fields of internal/expiry_webhooks.py's ExpiryWebhook
     expiry_webhook: Optional[dict] = Field(default=None, sa_column=Column(JSON(none_as_null=True), nullable=True))
+    # no new invitations, and nobody gets a certificate without one; everything else goes on
+    archived: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
 
     jwk_provisioner: Optional["TinyJWKProvisioner"] = Relationship()
 

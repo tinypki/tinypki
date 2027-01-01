@@ -1,4 +1,4 @@
-import {DeleteOutlined, EditOutlined, PlusOutlined} from "@ant-design/icons";
+import {DeleteOutlined, EditOutlined, InboxOutlined, PlusOutlined, UndoOutlined} from "@ant-design/icons";
 import {
     Alert, App, Button, Card, Checkbox, Drawer, Flex, Form, Input, InputNumber, Radio, Select, Space, Table,
     type TableColumnsType, Tag, Tooltip, Typography,
@@ -7,7 +7,7 @@ import {useState} from "react";
 import {Link} from "react-router";
 
 import {
-    useBlueprints, useDeleteBlueprint, useIdentityProviders, useKeyAlgorithms, useMe, useProvisioners, useSaveBlueprint,
+    useArchiveBlueprint, useBlueprints, useDeleteBlueprint, useIdentityProviders, useKeyAlgorithms, useMe, useProvisioners, useSaveBlueprint,
 } from "../api/queries";
 import type {Blueprint, ExpiryWebhook, PanelRole, SubjectMode} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
@@ -279,12 +279,28 @@ function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSa
 }
 
 export default function Blueprints() {
-    const {message} = App.useApp();
+    const {message, modal} = App.useApp();
     const {data, error, isPending, refetch} = useBlueprints();
+    const archiveBlueprint = useArchiveBlueprint();
     const {data: provisioners} = useProvisioners();
     const deleteBlueprint = useDeleteBlueprint();
     const [editing, setEditing] = useState<{ open: boolean; blueprint: Blueprint | null }>({open: false, blueprint: null});
     const [deleting, setDeleting] = useState<Blueprint | null>(null);
+    const setArchived = async (name: string, archived: boolean) => {
+        try {
+            await archiveBlueprint.mutateAsync({name, archived});
+            message.success(archived ? "Blueprint archived" : "Blueprint can be used again");
+        } catch (e) {
+            message.error((e as Error).message);
+        }
+    };
+    const archive = ({name}: Blueprint) => modal.confirm({
+        title: `Archive blueprint ${name}?`,
+        content: "It can't be used for new invitations, and nobody gets a certificate with it without an invitation. Its certificates, "
+            + "pending invitations, rules of access groups and webhook keep working. You can undo this.",
+        okText: "Archive",
+        onOk: () => setArchived(name, true),
+    });
     const close = () => setEditing((state) => ({...state, open: false}));
 
     const columns: TableColumnsType<Blueprint> = [
@@ -293,6 +309,9 @@ export default function Blueprints() {
             render: (name: string, o) => (
                 <Flex gap={6} wrap align="center">
                     {name}<RoleTag role={o.grants_role}/>
+                    {o.archived && (
+                        <Tooltip title="Can't be used for anything new"><Tag style={{margin: 0}}>Archived</Tag></Tooltip>
+                    )}
                     {o.available_to_operators && (
                         <Tooltip title="Operators can invite collaborators with it"><Tag style={{margin: 0}}>Operators</Tag></Tooltip>
                     )}
@@ -313,12 +332,17 @@ export default function Blueprints() {
         },
         {title: "Cert. validity", dataIndex: "not_after", render: formatDuration},
         {
-            key: "actions", width: 100, fixed: "right",
+            key: "actions", width: 140, fixed: "right",
             render: (_, o) => (
                 <Flex>
                     <Tooltip title="Edit">
                         <Button type="text" icon={<EditOutlined/>} aria-label={`Edit ${o.name}`}
                                 onClick={() => setEditing({open: true, blueprint: o})}/>
+                    </Tooltip>
+                    <Tooltip title={o.archived ? "Use it again" : "Archive"}>
+                        <Button type="text" icon={o.archived ? <UndoOutlined/> : <InboxOutlined/>}
+                                aria-label={o.archived ? `Use ${o.name} again` : `Archive ${o.name}`}
+                                onClick={() => o.archived ? void setArchived(o.name, false) : archive(o)}/>
                     </Tooltip>
                     <Tooltip title="Delete">
                         <Button type="text" danger icon={<DeleteOutlined/>} aria-label={`Delete ${o.name}`}
@@ -367,7 +391,7 @@ export default function Blueprints() {
                 >
                     <Typography.Paragraph>
                         Its invitations that were redeemed or can't be any more are deleted, too. This isn't possible while it has
-                        valid certificates or pending invitations, or an access group has a rule with it.
+                        valid certificates or pending invitations, or an access group has a rule with it.{!deleting.archived && " You can archive it instead."}
                     </Typography.Paragraph>
                 </ConfirmModal>
             )}

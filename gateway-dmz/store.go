@@ -14,7 +14,7 @@ import (
 )
 
 // The newest migration of the webapp (webapp/alembic/versions). This program was written for this schema and for no other one.
-const expectedSchema = "5002"
+const expectedSchema = "5003"
 
 var errSchema = errors.New("the database's schema is of another version")
 

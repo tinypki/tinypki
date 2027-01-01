@@ -212,7 +212,7 @@ def _account_ids(session: Session, name: str) -> list[int]:
 def route_api_identity_provider_usage(name: ProviderName, session: Session = Depends(get_session)) -> ProviderUsage:
     _get_provider(session, name)
     ordinary, panel = split_by_panel_access(session, _account_ids(session, name))
-    return ProviderUsage(blueprints=[b.name for b, _ in self_service_blueprints(session, name)],
+    return ProviderUsage(blueprints=[b.name for b, _ in self_service_blueprints(session, name, include_archived=True)],
                          pending_invitations=len(_pending_invitations(session, name)),
                          valid_certificates=len(ordinary), panel_certificates=len(panel))
 
@@ -238,7 +238,7 @@ async def route_api_delete_identity_provider(
     account_ids = _account_ids(session, name)
 
     # first, so that no certificate is issued after the existing ones have been looked up
-    blueprints = [b for b, _ in self_service_blueprints(session, name)]
+    blueprints = [b for b, _ in self_service_blueprints(session, name, include_archived=True)]
 
     for blueprint in blueprints:
         blueprint.self_service = None

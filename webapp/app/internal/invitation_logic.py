@@ -117,6 +117,9 @@ async def prepare_invitation(
     An invitation that these names can have, and its code. Nobody can redeem it before add_invitation(); until then the
     caller can fill in the rest. not_after (of the certificate) and validity (of the invitation) are the blueprint's by default.
     """
+    if blueprint.archived:
+        raise TinyPKIError(409, TinyPKIErrorReason.BLUEPRINT_ARCHIVED)
+
     if cn and len(cn.encode()) > MAX_COMMON_NAME:
         raise TinyPKIError(400, TinyPKIErrorReason.INVALID_REQUEST,
                            f"The Common Name can't be longer than {MAX_COMMON_NAME} characters. "

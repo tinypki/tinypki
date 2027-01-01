@@ -30,7 +30,7 @@ import structlog
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from jwcrypto.jwk import JWK
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from .config import (REQUIRE_CODE, STEPCA_URL, TINYPKI_STEP_ADMIN_SUBJECT, TINYPKI_PUBLIC_URL, TINYPKI_MANAGED_PROVISIONER, TINYPKI_CRL_URL,
                      TINYPKI_COLLABORATORS_PROVISIONER, LOG_NAME)
@@ -378,7 +378,7 @@ def _create_admin_blueprint(session: Session, provisioner_name: str) -> TinyBlue
 
 
 def _admin_blueprints(session: Session) -> list[TinyBlueprint]:
-    return list(session.exec(select(TinyBlueprint).where(TinyBlueprint.grants_role == AdminRole.ADMIN)
+    return list(session.exec(select(TinyBlueprint).where(TinyBlueprint.grants_role == AdminRole.ADMIN, ~col(TinyBlueprint.archived))
                              .order_by(TinyBlueprint.name)).all())
 
 
@@ -406,7 +406,7 @@ async def create_admin_invitation(identity: str, created_by: Optional[str] = Non
         allowed = sign_in_provisioners(session)
 
         if not blueprints and allowed:
-            # deleted; this is how access is regained, so it must not depend on it
+            # deleted or archived; this is how access is regained, so it must not depend on it
             blueprints = [_create_admin_blueprint(
                 session, MANAGED_PROVISIONER if MANAGED_PROVISIONER in allowed else allowed[0])]
 

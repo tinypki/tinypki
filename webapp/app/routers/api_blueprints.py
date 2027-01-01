@@ -39,6 +39,7 @@ class BlueprintOut(BaseModel):
     self_service: Optional[SelfService] = Field()
     spread_expiry: bool = Field(examples=[True])
     expiry_webhook: Optional[ExpiryWebhook] = Field(description="Not shown to operators, because its address may contain a secret")
+    archived: bool = Field(examples=[False], description="Can't be used for new invitations, nor without an invitation")
 
     model_config = {"from_attributes": True}
 
@@ -225,6 +226,25 @@ def route_api_create_blueprint(
     session.commit()
     session.refresh(blueprint)
     return BlueprintOut.model_validate(blueprint)
+
+
+class ArchivedRequest(BaseModel):
+    archived: bool = Field(examples=[True])
+
+
+# before the next one, whose path matches this one's too
+@router.put("/api/blueprints/{name:path}/archived", status_code=204, summary="Archive a blueprint, or use it again",
+            responses=errors((404, TinyPKIErrorReason.OBJECT_NOT_FOUND)))
+def route_api_archive_blueprint(name: BlueprintName, body: ArchivedRequest, request: Request, session: Session = Depends(get_session)):
+    """
+    An archived blueprint can't be used for new invitations, and nobody can get a certificate with it without one. Nothing else changes:
+    its certificates stay valid, pending invitations can be redeemed, and rules of access groups and the webhook keep working.
+    """
+    blueprint = _get_blueprint(session, name)
+    blueprint.archived = body.archived
+    session.add(blueprint)
+    session.commit()
+    audit("Blueprint archived" if body.archived else "Blueprint is used again", name=name, by=request.state.auth_client_cert["identity"])
 
 
 @router.put("/api/blueprints/{name:path}", summary="Update a blueprint",
