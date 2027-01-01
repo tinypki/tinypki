@@ -1,11 +1,14 @@
 """Certificates that are issued while access is being ended."""
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from app.dbmodels.tinypki import TinyInvitation
+from app.dbmodels.index import Certificate
+from app.dbmodels.tinypki import AdminRole, TinyAdmin, TinyInvitation
 from app.internal import account_revocation
+from app.routers import api_admins
 
 
 class IssuingSession:
@@ -57,3 +60,25 @@ def test_nobody_waits_for_others_or_for_ever(waited):
     assert not waited
     asyncio.run(account_revocation.wait_until_issued(session, lambda i: i.account_id == 7))
     assert len(waited) == 20
+
+
+def test_removing_a_panel_user_waits_for_their_certificate(monkeypatch, waited):
+    session = IssuingSession(TinyInvitation(grants_role=AdminRole.ADMIN, subject_alt_names=["email:anna@example.com", "dns:Anna"]))
+    revoked, removed = [], []
+
+    async def revoke_all(_session, serials, _reason):
+        revoked.extend(serials)
+
+    for name, replacement in {
+        "get_removable_admin": lambda _session, identity, _now: TinyAdmin(identity=identity, role=AdminRole.ADMIN),
+        "cancel_admin_invitations": lambda *_: [],
+        "admin_certificates": lambda s, *_: [Certificate(serial_no="1")] if s.rounds < 0 else [],
+        "revoke_all": revoke_all,
+        "remove_admin": lambda _session, identity, _now: removed.append(identity),
+        "audit": lambda *_, **_details: None,
+    }.items():
+        monkeypatch.setattr(api_admins, name, replacement)
+
+    request = SimpleNamespace(state=SimpleNamespace(auth_client_cert={"identity": "ben"}))
+    asyncio.run(api_admins.route_api_remove_admin("anna", request, session))
+    assert (len(waited), revoked, removed) == (2, ["1"], ["anna"])

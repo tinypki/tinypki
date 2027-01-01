@@ -7,10 +7,10 @@ from sqlmodel import Session
 
 from ..dbmodels.tinypki import AdminRole
 from ..dependencies import get_session
-from ..internal.account_revocation import REVOCATION_ERRORS, revoke_all
+from ..internal.account_revocation import REVOCATION_ERRORS, revoke_all, wait_until_issued
 from ..internal.audit import audit
 from ..internal.admins import (list_admins, remove_admin, admin_certificates, certificates_by_identity,
-                               get_removable_admin, set_role)
+                               get_removable_admin, invitation_identities, set_role)
 from ..internal.api_examples import errors
 from ..internal.exc import TinyPKIErrorReason
 from ..internal.invitation_logic import cancel_admin_invitations
@@ -87,14 +87,15 @@ async def route_api_remove_admin(identity: Annotated[str, Path(examples=["anna-a
     `POST /api/people/{name}/end-access` for ending all access. The last administrator with a valid certificate can't be removed.
     """
     now = utc_now()
-    admin = get_removable_admin(session, identity, now)
+    name = get_removable_admin(session, identity, now).identity
     # first, so that no certificate is issued after the existing ones have been looked up
-    cancelled = cancel_admin_invitations(session, admin.identity, now)
-    serials = [c.serial_no for c in admin_certificates(session, admin.identity, now)]
+    cancelled = cancel_admin_invitations(session, name, now)
+    await wait_until_issued(session, lambda i: i.grants_role is not None and name in invitation_identities(i.subject_alt_names))
+    serials = [c.serial_no for c in admin_certificates(session, name, now)]
 
     # before the removal: if a certificate can't be revoked, the administrator stays and it can be tried again
     await revoke_all(session, serials, RevocationReason.privilegeWithdrawn)
-    remove_admin(session, admin.identity, now)
-    audit("Panel user removed", identity=admin.identity, revoked_certificates=serials,
+    remove_admin(session, name, now)
+    audit("Panel user removed", identity=name, revoked_certificates=serials,
           deleted_invitations=cancelled,
           by=request.state.auth_client_cert["identity"])
