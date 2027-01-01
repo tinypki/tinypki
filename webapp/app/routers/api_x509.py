@@ -299,6 +299,7 @@ class RevocationResponseData(BaseModel):
             (403, TinyPKIErrorReason.PANEL_USER_PROTECTED),
             (404, TinyPKIErrorReason.REVOKE_NO_CERT_FOUND),
             (404, TinyPKIErrorReason.NO_DEFAULT_PROVISIONER),
+            (409, TinyPKIErrorReason.REVOKE_STILL_ISSUING),
             (500, TinyPKIErrorReason.REVOKE_REQ_STALLED),
             (500, TinyPKIErrorReason.REVOKE_GENERIC_ERR),
             (502, (TinyPKIErrorReason.STEPCA_ERROR, "Unable to reach Step CA (ConnectError).")),

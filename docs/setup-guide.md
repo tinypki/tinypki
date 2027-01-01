@@ -899,7 +899,8 @@ operators, whose access is enough for this, and convert its certificate:
 ```
 openssl pkcs12 -in bundle.p12 -noenc -out offboarding.pem
 ```
-This ends all access of the person with an e-mail address, and can be repeated if it fails:
+This ends all access of the person with an e-mail address, and can be repeated if it fails. It does, for example, with
+`REVOKE_STILL_ISSUING`, when a certificate of theirs is being issued at that moment and can't be revoked yet:
 ```
 TINYPKI=https://pki-admin.example.lan:14443    # the panel's address
 EMAIL=janusz@example.com
