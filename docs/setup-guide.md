@@ -808,7 +808,9 @@ A blueprint that is "Available without an invitation" gives certificates to coll
   * The **common name** is only shown, for example when the browser asks which certificate to use, and gives access to nothing of
     TinyPKI's. Other programs may look at it. Without one, it's the first alternative name.
 * A name can't be used if it's reserved or a panel user's. An alternative name can't be used either while a valid certificate or a pending
-  invitation of somebody else has it. The common name may be the same: nobody verifies it.
+  invitation of somebody else has it. The common name may be the same: nobody verifies it. Whoever was invited before, without signing in,
+  can change to this way at any time: a certificate or an invitation that doesn't belong to an account doesn't stand in the way of
+  an e-mail address that the account has confirmed. Both certificates work until they expire or are revoked.
 * Data with spaces around them, or with invisible characters, count as none, except in `{name}`: `"staff "` doesn't meet a condition on `staff`.
 * An account can have 3 valid certificates of the blueprint by default.
 

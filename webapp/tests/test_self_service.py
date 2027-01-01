@@ -7,7 +7,7 @@ from app.dbmodels.tinypki import IdentityProvider, ProviderKind
 from app.internal.enrollment import Step
 from app.internal.exc import TinyPKIError
 from app.internal.identity import IdentityError, Profile, map_profile
-from app.internal.self_service import Condition, SelfService
+from app.internal.self_service import Condition, SelfService, _is_taken
 
 
 def profile(**fields) -> Profile:
@@ -65,6 +65,18 @@ def test_accounts_that_get_no_name(sans, fields):
 def test_settings_from_before_names_were_required():
     with pytest.raises(TinyPKIError):
         SelfService(provider="GitHub", common_name="{username}").names(profile())
+
+
+@pytest.mark.parametrize("names, owner, taken", [
+    # from an invitation that nobody signed in for
+    ({"a@example.com"}, None, False), ({"a.example.com"}, None, True), ({"a@example.com", "a.example.com"}, None, True),
+    # one's own, and another account's, whatever has been confirmed
+    ({"a@example.com", "a.example.com"}, 1, False), ({"a@example.com"}, 2, True), ({"a.example.com"}, 2, True),
+    (set(), None, False), (set(), 2, False)])
+def test_names_of_others(names, owner, taken):
+    assert _is_taken(names, owner, 1, {"a@example.com"}) is taken
+    # an account that signs in for the first time
+    assert _is_taken(names, owner, None, {"a@example.com"}) is (taken or (owner == 1 and bool(names)))
 
 
 def provider_profile(**data) -> Profile:

@@ -239,6 +239,18 @@ def cancel_pending(session: Session, account_id: int, *, blueprint_name: Optiona
         session.commit()
 
 
+def _is_taken(names: set[str], owner: Optional[int], account_id: Optional[int], confirmed: set[str]) -> bool:
+    """
+    Whether a certificate or an invitation keeps an account from getting these names, which it has, too. `owner` is the account that
+    got it; nobody signed in for one from an invitation that only needs its code. Such a one doesn't count if the name is an address that
+    the account has confirmed: then both are the same person, who changes from invitations to signing in.
+    """
+    if owner is not None:
+        return bool(names) and owner != account_id
+
+    return bool(names - confirmed)
+
+
 def check_available(session: Session, account: Optional[Account], blueprint_name: str, settings: SelfService,
                     sans: list[str], now: datetime) -> None:
     """Refuse when the account has enough certificates, or when a name isn't its own."""
@@ -264,12 +276,15 @@ def check_available(session: Session, account: Optional[Account], blueprint_name
     # matter which provisioner the other certificate is from. Only alternative names count: nobody verifies the CN, so with a full
     # name or somebody's address there, an account could keep its owner from getting a certificate.
     names = invitation_identities(sans)
-    certificates = {c.serial_no for certs in certificates_by_identity(session, names, now, any_provisioner=True).values()
-                    for c in certs}
-    own = set(session.exec(select(TinyInvitation.serial_no).where(
-        col(TinyInvitation.serial_no).in_(certificates), TinyInvitation.account_id == account_id)).all()) if account else set()
+    # SelfService allows no other address than the account's, which has to be confirmed before the certificate is issued
+    confirmed = set(invitation_identities([s for s in sans if s.startswith("email:")]))
+    certificates = {name: {c.serial_no for c in certs}
+                    for name, certs in certificates_by_identity(session, names, now, any_provisioner=True).items()}
+    owners = dict(session.exec(select(TinyInvitation.serial_no, TinyInvitation.account_id).where(
+        col(TinyInvitation.serial_no).in_(set().union(*certificates.values())))).all())
 
-    if certificates - own:
+    if any(_is_taken({name}, owners.get(serial_no), account_id, confirmed)
+           for name, serials in certificates.items() for serial_no in serials):
         raise TinyPKIError(409, TinyPKIErrorReason.NAME_TAKEN)
 
     pending = session.exec(select(TinyInvitation).where(
@@ -279,11 +294,9 @@ def check_available(session: Session, account: Optional[Account], blueprint_name
             & col(TinyInvitation.serial_no).not_in(select(Certificate.serial_no))),
         TinyInvitation.expires_at > now)).all()
 
-    for invitation in pending:
-        if account and invitation.account_id == account_id:
-            continue
-        if set(names) & set(invitation_identities(invitation.subject_alt_names)):
-            raise TinyPKIError(409, TinyPKIErrorReason.NAME_TAKEN)
+    if any(_is_taken(set(names) & set(invitation_identities(i.subject_alt_names)), i.account_id, account_id, confirmed)
+           for i in pending):
+        raise TinyPKIError(409, TinyPKIErrorReason.NAME_TAKEN)
 
 
 _availability: dict[tuple, tuple[float, int, Optional[str]]] = {}

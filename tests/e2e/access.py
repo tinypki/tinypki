@@ -344,6 +344,16 @@ class Access(Scenario):
         check(code_of(other.redeem("POST", "start", 409, blueprint="members")) == "NAME_TAKEN", "taken name")
         other.sign_in(gh_user(3, "TinyAdmin", "staff"), "GitHub")
         check(code_of(other.redeem("POST", "start", 400, blueprint="members")) == "NAME_IS_ADMIN", "administrator's name")
+        # invited before, without signing in: the address is confirmed, so it's the same person
+        code = self.invite("guests", **to_email("moe@e2e.test"))["redeem_code"]
+        self.invite("guests", **to_email("moe@e2e.test"))
+        redeem_client_side(self.https, self.workdir, code, "moe-invited", "/CN=moe@e2e.test", "email:moe@e2e.test")
+        moe = Browser(self.https)
+        check(moe.sign_in(gh_user(6, "moe", "staff"), "GitHub")["offers"][0]["problem"] is None, "from an invitation to self-service")
+        own = moe.collect(self.workdir, "moe", "/CN=moe", "email:moe@e2e.test", blueprint="members")
+        check(other.sign_in({**gh_user(6, "moe", "staff"), "user": {"id": 60, "login": "moe"}}, "GitHub")["offers"][0]["problem"],
+              "another account's address")
+        self.admin("POST", "x509/revoke", serial_no=serial_of(own[0]), reason="superseded")
         # nobody owns a common name: another ann, with another address
         other.sign_in({**gh_user(5, "ann", "staff"), "emails": [{"email": "ann5@e2e.test", "primary": True, "verified": True}]}, "GitHub")
         other.redeem("POST", "start", blueprint="members")
