@@ -224,7 +224,7 @@ export const useDeleteAccessGroup = () => useApiMutation(
 
 export const useDeleteBlueprint = () => useApiMutation(
     (name: string) => request<void>("DELETE", `/api/blueprints/${enc(name)}`),
-    ["blueprints"],
+    ["blueprints", "invitations"],
 );
 
 export const useCreateProvisioner = () => useApiMutation(

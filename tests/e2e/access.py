@@ -1140,6 +1140,32 @@ asyncio.run(main())
         check("uma@e2e.test" not in [a["identity"] for a in self.admin("GET", "admins")["admins"]], "not a panel user")
         self.admin("POST", "people/nobody@e2e.test/end-access", 204)
 
+    @step("deleting blueprints")
+    def deleting_blueprints(self) -> None:
+        settings = {**self.blueprint, "provisioner_name": "collaborators", "subject_mode": "SIMPLE_EMAIL"}
+        self.admin("POST", "blueprints", 201, name="old", **settings)
+        code = self.invite("old", **to_email("vic@e2e.test"))["redeem_code"]
+        vic = redeem_client_side(self.https, self.workdir, code, "vic", "/CN=vic@e2e.test", "email:vic@e2e.test")
+        pending = self.invite("old", **to_email("vic@e2e.test"))
+        # opened in a browser
+        self.https.json("POST", "/public/api/redeem/init", body={"redeem_code": pending["redeem_code"]})
+
+        def refused(*reasons: str) -> None:
+            message = self.admin("DELETE", "blueprints/old", 400)["error"]["message"]
+            check(all(r in message for r in reasons), f"why it can't be deleted: {message}")
+
+        refused("1 valid certificate and 1 pending invitation.")
+        self.admin("DELETE", f"invitations/{pending['id']}", 204)
+        refused("1 valid certificate.")
+        self.admin("POST", "x509/revoke", serial_no=serial_of(vic[0]), reason="superseded")
+        self.admin("POST", "access-groups", 201, name="old", rules=[{"blueprints": ["old"]}])
+        refused("Access groups")
+        self.admin("DELETE", "access-groups/old", 204)
+        self.admin("DELETE", "blueprints/old", 204)
+        check("old" not in [b["name"] for b in self.admin("GET", "blueprints")["blueprints"]], "deleted")
+        check(not [i for i in self.admin("GET", "invitations")["invitations"] if i["blueprint_name"] == "old"], "its invitations")
+        check(self.admin("GET", f"x509/certs/{serial_of(vic[0])}")["revocation"], "the certificate is still known")
+
     @step("webhooks about certificates that expire soon, and expiry dates apart from each other")
     def expiry(self) -> None:
         mock = Http(MOCK_URL, self.https.cafile)
