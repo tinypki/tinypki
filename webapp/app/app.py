@@ -25,6 +25,7 @@ from .internal.portal import admission, needs_admission
 from .internal.proxy import client_address, forwarded_client_cert
 from .internal.server_cert import keep_server_certs, own_certificates, try_ensure_server_cert
 from .internal.audit import audit, audit_hourly, keep_audit_short
+from .internal.records import keep_records_short
 from .internal.step_admin import keep_renewal_off
 from .stepapi.ca_fingerprint import StepCARootMismatch, is_root_mismatch, write_ca_bundle
 from .internal.exc import TinyPKIError, TinyPKIErrorReason, describe_validation_errors, http_error_response
@@ -59,7 +60,8 @@ async def app_lifespan(_app: FastAPI):
                 await asyncio.sleep(3)
 
     tasks = [asyncio.create_task(indexer.run_forever()), asyncio.create_task(keep_renewal_off()),
-             asyncio.create_task(keep_audit_short()), asyncio.create_task(keep_reporting_expiring())]
+             asyncio.create_task(keep_audit_short()), asyncio.create_task(keep_reporting_expiring()),
+             asyncio.create_task(keep_records_short())]
 
     if certificates := own_certificates():
         # before the application is ready, so that the reverse proxies start with their certificates
