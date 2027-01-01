@@ -1,4 +1,4 @@
-import {DeleteOutlined, EditOutlined, PlusOutlined, TeamOutlined} from "@ant-design/icons";
+import {DeleteOutlined, EditOutlined, MedicineBoxOutlined, PlusOutlined, TeamOutlined} from "@ant-design/icons";
 import {
     Alert, App, Button, Card, Collapse, Drawer, Flex, Form, Input, Select, Switch, Table, type TableColumnsType, Tag, Tooltip,
     Typography,
@@ -11,6 +11,7 @@ import {
 } from "../api/queries";
 import type {Service, ServiceSettings} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
+import {DiagnosisModal} from "../components/DiagnosisModal";
 import {HoldersDrawer, HoldersPreview} from "../components/Holders";
 import {Page, QueryError} from "../components/Page";
 import {TurnedOffAlerts, useTurnedOff} from "../components/TurnedOff";
@@ -177,6 +178,7 @@ export default function Services() {
     const [editing, setEditing] = useState<{ open: boolean; service: Service | null }>({open: false, service: null});
     const [deleting, setDeleting] = useState<Service | null>(null);
     const [showing, setShowing] = useState<string | null>(null);
+    const [checking, setChecking] = useState<string | null>(null);
     const close = () => setEditing((state) => ({...state, open: false}));
 
     const columns: TableColumnsType<Service> = [
@@ -201,11 +203,15 @@ export default function Services() {
         },
         {title: "Status", key: "status", render: (_, o) => <Status service={o} turnedOff={turnedOff}/>},
         {
-            key: "actions", width: 130, fixed: "right",
+            key: "actions", width: 160, fixed: "right",
             render: (_, o) => (
                 <Flex>
                     <Tooltip title="Who has access now">
                         <Button type="text" icon={<TeamOutlined/>} aria-label={`Who can use ${o.name}`} onClick={() => setShowing(o.name)}/>
+                    </Tooltip>
+                    <Tooltip title="Check the connection">
+                        <Button type="text" icon={<MedicineBoxOutlined/>} aria-label={`Check ${o.name}`} disabled={turnedOff}
+                                onClick={() => setChecking(o.name)}/>
                     </Tooltip>
                     <Tooltip title="Edit">
                         <Button type="text" icon={<EditOutlined/>} aria-label={`Edit ${o.name}`} disabled={turnedOff}
@@ -239,6 +245,7 @@ export default function Services() {
                 <ServiceForm service={editing.service} onSaved={close}/>
             </Drawer>
             {showing !== null && <HoldersDrawer kind="service" name={showing} onClose={() => setShowing(null)}/>}
+            {checking !== null && <DiagnosisModal service={checking} onClose={() => setChecking(null)}/>}
             <ConfirmModal open={!!deleting} title={`Delete service ${deleting?.name}?`} okText="Delete"
                           expected={deleting?.name ?? ""} onClose={() => setDeleting(null)}
                           onConfirm={async () => {

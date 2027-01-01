@@ -188,6 +188,13 @@ export interface GroupPreview extends Holders {
     services: Record<string, Holders>;
 }
 
+export interface DiagnosisCheck {
+    name: string;
+    /** UNKNOWN: can't be told from where TinyPKI is. */
+    result: "OK" | "FAILED" | "UNKNOWN";
+    message: string;
+}
+
 /** What somebody has access with; see webapp/app/internal/people.py. */
 export interface Person {
     name: string;

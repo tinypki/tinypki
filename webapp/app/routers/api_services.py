@@ -20,6 +20,7 @@ from ..internal.gateway import (Decision, Facts, Rule, all_valid_facts, certific
                                 meets, service_url)
 from ..internal.gateway_config import Certificates, HeaderName, HostHeader, ServiceHostname, Upstream, problem_of, \
     publish_services
+from ..internal.service_diagnosis import Result, diagnose
 from ..internal.util import utc_now
 from ..internal.validators import NonEmptyStr
 
@@ -305,6 +306,32 @@ async def route_api_delete_service(request: Request, name: ServiceName, session:
     session.commit()
     await publish_services()
     _log(request, "Service deleted", name=name)
+
+
+class DiagnosisCheck(BaseModel):
+    name: str = Field(examples=["Internal address"])
+    result: Result = Field(examples=[Result.OK], description="UNKNOWN: can't be told from where TinyPKI is")
+    message: str = Field(examples=["The service answers with the status 200."])
+
+
+class DiagnosisResponse(BaseModel):
+    checks: list[DiagnosisCheck]
+
+
+@router.post("/api/services/{name:path}/diagnosis", summary="Try whether a service can be reached", dependencies=_NEEDS_GATEWAY,
+             responses=errors(_DISABLED, _NOT_FOUND))
+def route_api_diagnose_service(request: Request, name: ServiceName, session: Session = Depends(get_session)) -> DiagnosisResponse:
+    """
+    Looks up the hostname, connects to the address that it's published on, and sends one `GET /` to the internal address. TinyPKI never
+    does this by itself. It does it from its own container, `webapp`: the reverse proxy may have other networks. May take half a minute.
+    """
+    service = _get(session, Service, name)
+    session.expunge(service)
+    # gives the connection to the database back before waiting for others
+    session.rollback()
+    checks = diagnose(service)
+    _log(request, "Service diagnosed", name=name, results={c.name: c.result.value for c in checks})
+    return DiagnosisResponse(checks=[DiagnosisCheck(name=c.name, result=c.result, message=c.message) for c in checks])
 
 
 # --- who can use what ---
