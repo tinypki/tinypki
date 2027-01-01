@@ -1,5 +1,7 @@
 """Services that the reverse proxy publishes for holders of certificates, and groups of collaborators who can use them."""
-from typing import Annotated, Optional
+from datetime import datetime
+from enum import Enum
+from typing import Annotated, Callable, Optional
 
 from fastapi import APIRouter, Body, Depends, Path, Request
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints, model_validator
@@ -10,13 +12,15 @@ from ..dbmodels.index import Certificate
 from ..dbmodels.tinypki import AccessGroup, IdentityProvider, Service, TinyBlueprint
 from ..dependencies import get_session
 from ..internal.audit import audit
-from ..internal.admins import normalize_identity
-from ..internal.api_examples import ROOT_PEM, SERIAL_NO, errors, examples
+from ..internal.admins import normalize_identity, sign_in_provisioners
+from ..internal.api_examples import EXPIRES_AT, ROOT_PEM, SERIAL_NO, errors, examples
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.features import Feature, check_any_enabled
-from ..internal.gateway import Rule, certificate_facts, decide_all, service_url
+from ..internal.gateway import (Decision, Facts, Rule, all_valid_facts, certificate_facts, decide, decide_all, load_groups,
+                                meets, service_url)
 from ..internal.gateway_config import Certificates, HeaderName, HostHeader, ServiceHostname, Upstream, problem_of, \
     publish_services
+from ..internal.util import utc_now
 from ..internal.validators import NonEmptyStr
 
 router = APIRouter()
@@ -330,3 +334,136 @@ def route_api_certificate_services(serial_no: Annotated[str, Path(examples=[SERI
     return ServiceAccessResponse(services=[
         ServiceAccess(service=s.name, url=service_url(s), enabled=s.enabled, allowed=d.allowed, trusted_provisioner=d.trusted,
                       collaborators=list(d.collaborators), groups=list(d.groups)) for s, d in decide_all(session, facts)])
+
+
+class Change(Enum):
+    GAINS = "GAINS"
+    LOSES = "LOSES"
+
+
+class Holder(BaseModel):
+    serial_no: str = Field(examples=[SERIAL_NO])
+    name: str = Field(examples=["janusz@example.com"])
+    blueprint: Optional[str] = Field(examples=["employees"])
+    provisioner: Optional[str] = Field(examples=["collaborators"])
+    time_not_after: datetime = Field(examples=[EXPIRES_AT])
+    collaborators: list[str] = Field(default=[], examples=[[]], description="Names in the certificate that the service allows")
+    groups: list[str] = Field(default=[], examples=[["staff"]], description="Groups of the service that the certificate belongs to")
+    change: Optional[Change] = Field(default=None, examples=[None], description="What the settings in question would change for it. "
+                                                                                "null: it has access before and after")
+
+
+class HoldersResponse(BaseModel):
+    count: int = Field(examples=[1], description="How many have access, with the settings in question")
+    gain: int = Field(examples=[0])
+    lose: int = Field(examples=[0])
+    certificates: list[Holder] = Field(description="Up to 500, first the ones for which something changes")
+
+
+class GroupPreviewResponse(HoldersResponse):
+    services: dict[str, HoldersResponse] = Field(
+        examples=[{"Grafana": {"count": 1, "gain": 0, "lose": 0, "certificates": []}}],
+        description="By name, the services that the group gives access to and that somebody would gain or lose access to. Somebody "
+                    "who leaves the group keeps a service that they have another reason for")
+
+
+class AccessGroupPreview(AccessGroupUpdate):
+    name: Optional[str] = Field(default=None, examples=["staff"], description="The group to compare with. null: a new one")
+
+
+class ServicePreview(BaseModel):
+    name: Optional[str] = Field(default=None, examples=["Grafana"], description="The service to compare with. null: a new one")
+    collaborators: list[Collaborator] = Field(default=[], examples=[["janusz@example.com"]])
+    groups: list[NonEmptyStr] = Field(default=[], examples=[["staff"]])
+    provisioners: Optional[list[NonEmptyStr]] = Field(default=None, examples=[None], min_length=1)
+
+    model_config = {"extra": "forbid"}
+
+
+HOLDERS_SHOWN = 500
+_Valid = list[tuple[Certificate, Facts]]
+
+
+def _compare(valid: _Valid, before: Callable[[Facts], Decision], after: Callable[[Facts], Decision]) -> HoldersResponse:
+    holders, count = [], 0
+
+    for cert, facts in valid:
+        old, new = before(facts), after(facts)
+        count += new.allowed
+
+        if old.allowed or new.allowed:
+            shown = new if new.allowed else old
+            holders.append(Holder(
+                serial_no=facts.serial_no, name=facts.name, blueprint=facts.blueprint, provisioner=facts.provisioner,
+                time_not_after=cert.time_not_after, collaborators=list(shown.collaborators), groups=list(shown.groups),
+                change=None if old.allowed == new.allowed else Change.GAINS if new.allowed else Change.LOSES))
+
+    changes = [h.change for h in holders]
+    # keeps the order of names
+    holders.sort(key=lambda h: h.change is None)
+    return HoldersResponse(count=count, gain=changes.count(Change.GAINS), lose=changes.count(Change.LOSES),
+                           certificates=holders[:HOLDERS_SHOWN])
+
+
+def _member(name: str, rules: list[Rule]) -> Callable[[Facts], Decision]:
+    """As if it was a service that only this group can use, whatever the provisioner."""
+    return lambda facts: Decision(trusted=True, groups=(name,) if any(meets(r, facts) for r in rules) else ())
+
+
+@router.get("/api/access-groups/{name}/members", summary="Whose certificates belong to an access group", responses=errors(_NOT_FOUND))
+def route_api_access_group_members(name: Annotated[str, Path(examples=["staff"])],
+                                   session: Session = Depends(get_session)) -> HoldersResponse:
+    """
+    Valid certificates only. Belonging to a group isn't enough for a service that doesn't accept certificates of the same provisioner.
+    """
+    member = _member(name, [Rule.model_validate(r) for r in _get(session, AccessGroup, name).rules])
+    return _compare(all_valid_facts(session, utc_now()), member, member)
+
+
+@router.post("/api/access-groups/preview", summary="Who would belong to an access group with other rules",
+             responses=errors(_INVALID, _NOT_FOUND))
+def route_api_preview_access_group(body: AccessGroupPreview, session: Session = Depends(get_session)) -> GroupPreviewResponse:
+    """Changes nothing. Also says who would gain or lose access to which service."""
+    _check_rules(session, body.rules)
+    groups, provisioners, valid = load_groups(session), sign_in_provisioners(session), all_valid_facts(session, utc_now())
+
+    if body.name is not None and body.name not in groups:
+        raise TinyPKIError(404, TinyPKIErrorReason.OBJECT_NOT_FOUND)
+
+    name = body.name or ""
+    changed = {**groups, name: body.rules}
+    services = {}
+
+    for service in session.exec(select(Service).order_by(Service.name)).all() if body.name else []:
+        if name in service.groups:
+            compared = _compare(valid, lambda f, s=service: decide(s, groups, provisioners, f),  # type: ignore[misc]
+                                lambda f, s=service: decide(s, changed, provisioners, f))  # type: ignore[misc]
+
+            if compared.gain or compared.lose:
+                services[service.name] = compared
+
+    members = _compare(valid, _member(name, groups.get(name, [])), _member(name, body.rules))
+    return GroupPreviewResponse(**dict(members), services=services)
+
+
+@router.get("/api/services/{name:path}/access", summary="Whose certificates give access to a service, and why",
+            responses=errors(_NOT_FOUND))
+def route_api_service_access(name: ServiceName, session: Session = Depends(get_session)) -> HoldersResponse:
+    """Valid certificates only. Also for a service that is turned off, which nobody can use until it's on again."""
+    service, groups, provisioners = _get(session, Service, name), load_groups(session), sign_in_provisioners(session)
+
+    def decision(facts: Facts) -> Decision:
+        return decide(service, groups, provisioners, facts)
+
+    return _compare(all_valid_facts(session, utc_now()), decision, decision)
+
+
+@router.post("/api/services/preview", summary="Who could use a service with other settings", responses=errors(_INVALID, _NOT_FOUND))
+def route_api_preview_service(body: ServicePreview, session: Session = Depends(get_session)) -> HoldersResponse:
+    """Changes nothing."""
+    _check_exist(session, AccessGroup, set(body.groups), "access group")
+    current = _get(session, Service, body.name) if body.name is not None else Service(collaborators=[], groups=[])
+    new = Service(**body.model_dump(exclude={"name"}))
+    groups, provisioners = load_groups(session), sign_in_provisioners(session)
+    return _compare(all_valid_facts(session, utc_now()), lambda f: decide(current, groups, provisioners, f),
+                    lambda f: decide(new, groups, provisioners, f))

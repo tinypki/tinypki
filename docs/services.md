@@ -171,6 +171,11 @@ the moment they are invited, and they can't choose it. O and OU don't work well 
   [blueprint](setup-guide.md#certificates-without-an-invitation). They are checked when the certificate is issued, not later.
 * A blueprint or identity provider that a group uses can't be deleted, and neither can a group that a service uses.
 
+The page "Access groups" shows who belongs to a group at the moment, and "Services" who can use a service and why: whose valid
+certificates give access, by name, blueprint and expiry date. Before you save a change, **"Show who would belong to it"** or **"Show who
+could use it"** compares it with what is in use, and says who would gain access and who would lose it. For a group, this includes the
+services that name it.
+
 ## Whose certificates count
 
 A name only means something if not everybody can get a certificate with it. That's why services accept only certificates of

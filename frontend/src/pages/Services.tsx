@@ -1,4 +1,4 @@
-import {DeleteOutlined, EditOutlined, PlusOutlined} from "@ant-design/icons";
+import {DeleteOutlined, EditOutlined, PlusOutlined, TeamOutlined} from "@ant-design/icons";
 import {
     Alert, App, Button, Card, Collapse, Drawer, Flex, Form, Input, Select, Switch, Table, type TableColumnsType, Tag, Tooltip,
     Typography,
@@ -6,9 +6,12 @@ import {
 import {useState} from "react";
 import {Link} from "react-router";
 
-import {useAccessGroups, useDeleteService, useSaveService, useProvisioners, useServices, useStepProvisioners} from "../api/queries";
+import {
+    useAccessGroups, useDeleteService, usePreviewService, useSaveService, useProvisioners, useServices, useStepProvisioners,
+} from "../api/queries";
 import type {Service, ServiceSettings} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
+import {HoldersDrawer, HoldersPreview} from "../components/Holders";
 import {Page, QueryError} from "../components/Page";
 import {TurnedOffAlerts, useTurnedOff} from "../components/TurnedOff";
 import {HEADER_SETS, settingsOf, suggestedAcceptedProvisioners, toServiceSettings, withHeaders} from "../lib/gateway";
@@ -26,6 +29,7 @@ function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () 
     const {data: provisioners} = useStepProvisioners();
     const {data: registered, isPending} = useProvisioners();
     const save = useSaveService();
+    const preview = usePreviewService();
     const [form] = Form.useForm<FormValues>();
     const upstream = Form.useWatch("upstream", form);
     const collaborators = Form.useWatch("collaborators", form);
@@ -51,6 +55,11 @@ function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () 
         }
     };
 
+    const showPreview = () => {
+        const {collaborators, groups, provisioners} = toServiceSettings(form.getFieldsValue(true) as FormValues);
+        preview.mutate({name: service?.name ?? null, collaborators, groups, provisioners});
+    };
+
     // the form keeps the values that it starts with
     if (!service && isPending) {
         return null;
@@ -58,9 +67,11 @@ function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () 
 
     return (
         <Form<FormValues> form={form} layout="vertical" onFinish={() => submit(form.getFieldsValue(true) as FormValues)}
+                          // it's about other values then
+                          onValuesChange={() => preview.reset()}
                           initialValues={service ? {name: service.name, ...settingsOf(service)} : {...NEW_SERVICE, provisioners: suggestedAcceptedProvisioners(registered ?? [])}}>
             <Form.Item name="name" label="Name" rules={[{required: true, whitespace: true}]}
-                       extra="Collaborators see it in the list of their services.">
+                       extra="Collaborators see it when they are refused access.">
                 <Input disabled={!!service} autoComplete="off" placeholder="Grafana"/>
             </Form.Item>
             <Form.Item name="hostname" label="Public hostname" rules={[{required: true, whitespace: true}]}
@@ -136,6 +147,9 @@ function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () 
                 </>,
             }]}/>
             <Flex vertical gap={16}>
+                <Button onClick={showPreview} loading={preview.isPending} block>Show who could use it</Button>
+                {preview.error && <Alert type="error" showIcon title={preview.error.message}/>}
+                {preview.data && <div><HoldersPreview holders={preview.data} why/></div>}
                 {save.error && <Alert type="error" showIcon title={save.error.message}/>}
                 <Button type="primary" htmlType="submit" loading={save.isPending} block>
                     {service ? "Save changes" : "Publish service"}
@@ -162,6 +176,7 @@ export default function Services() {
     const turnedOff = useTurnedOff().includes("GATEWAY");
     const [editing, setEditing] = useState<{ open: boolean; service: Service | null }>({open: false, service: null});
     const [deleting, setDeleting] = useState<Service | null>(null);
+    const [showing, setShowing] = useState<string | null>(null);
     const close = () => setEditing((state) => ({...state, open: false}));
 
     const columns: TableColumnsType<Service> = [
@@ -186,9 +201,12 @@ export default function Services() {
         },
         {title: "Status", key: "status", render: (_, o) => <Status service={o} turnedOff={turnedOff}/>},
         {
-            key: "actions", width: 100, fixed: "right",
+            key: "actions", width: 130, fixed: "right",
             render: (_, o) => (
                 <Flex>
+                    <Tooltip title="Who has access now">
+                        <Button type="text" icon={<TeamOutlined/>} aria-label={`Who can use ${o.name}`} onClick={() => setShowing(o.name)}/>
+                    </Tooltip>
                     <Tooltip title="Edit">
                         <Button type="text" icon={<EditOutlined/>} aria-label={`Edit ${o.name}`} disabled={turnedOff}
                                 onClick={() => setEditing({open: true, service: o})}/>
@@ -220,6 +238,7 @@ export default function Services() {
                     title={editing.service ? `Edit ${editing.service.name}` : "Publish a service"}>
                 <ServiceForm service={editing.service} onSaved={close}/>
             </Drawer>
+            {showing !== null && <HoldersDrawer kind="service" name={showing} onClose={() => setShowing(null)}/>}
             <ConfirmModal open={!!deleting} title={`Delete service ${deleting?.name}?`} okText="Delete"
                           expected={deleting?.name ?? ""} onClose={() => setDeleting(null)}
                           onConfirm={async () => {

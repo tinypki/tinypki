@@ -1,4 +1,4 @@
-import type {AccessRule, Provisioner, Service, ServiceSettings} from "../api/types";
+import type {AccessRule, Holders, Provisioner, Service, ServiceSettings} from "../api/types";
 
 export type RuleField = keyof AccessRule;
 
@@ -112,3 +112,9 @@ export const toServiceSettings = (values: ServiceSettings): ServiceSettings => {
 };
 
 export const settingsOf = ({name: _name, url: _url, problem: _problem, ...settings}: Service): ServiceSettings => settings;
+
+/** In one sentence, what a change that is being previewed means. */
+export function describeHolders({count, gain, lose}: Pick<Holders, "count" | "gain" | "lose">): string {
+    const changes = [...(gain ? [`${gain} added`] : []), ...(lose ? [`${lose} removed`] : [])];
+    return `${count} valid certificate${count === 1 ? "" : "s"} (${changes.join(", ") || "no change"})`;
+}

@@ -11,19 +11,20 @@ The same rules are here for the panel, which shows what a certificate gives acce
 this module says. Both have to agree: tests/test_gateway_decisions.py and gateway-dmz/decide_test.go check the same examples.
 """
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Annotated, Iterable, Optional
 
 from cryptography import x509
 from cryptography.x509.oid import NameOID
 from pydantic import AfterValidator, BaseModel, Field, model_validator
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
-from .admins import cert_identities, normalize_identity, primary_name, sign_in_provisioners
+from .admins import allows_client_auth, cert_identities, normalize_identity, primary_name, sign_in_provisioners
 from .exc import TinyPKIError, TinyPKIErrorReason
 from .identity import provider_issuer
 from .validators import NonEmptyStr
 from ..config import TINYPKI_SERVICES_PORT
-from ..dbmodels.index import Certificate
+from ..dbmodels.index import Certificate, Revocation
 from ..dbmodels.tinypki import AccessGroup, Account, IdentityProvider, Service, TinyInvitation
 
 # --- rules ---
@@ -105,14 +106,36 @@ def certificate_facts(session: Session, indexed: Certificate) -> Facts:
     invitation = session.exec(select(TinyInvitation).where(TinyInvitation.serial_no == indexed.serial_no)).first()
     account = session.get(Account, invitation.account_id) if invitation and invitation.account_id else None
     provider = session.get(IdentityProvider, account.provider_name) if account else None
+    return _indexed_facts(x509.load_pem_x509_certificate(indexed.cert_pem.encode("ascii")), indexed,
+                          invitation.blueprint_name if invitation else None, account, provider)
 
+
+def _indexed_facts(cert: x509.Certificate, indexed: Certificate, blueprint: Optional[str], account: Optional[Account],
+                   provider: Optional[IdentityProvider]) -> Facts:
     return facts_of(
-        x509.load_pem_x509_certificate(indexed.cert_pem.encode("ascii")),
-        provisioner=indexed.provisioner_name,
-        blueprint=invitation.blueprint_name if invitation else None,
+        cert, provisioner=indexed.provisioner_name, blueprint=blueprint,
         # another service may have got the provider's name since
         identity_provider=provider.name if provider and account and provider_issuer(provider) == account.issuer else None,
     )
+
+
+def all_valid_facts(session: Session, now: datetime) -> list[tuple[Certificate, Facts]]:
+    """Of every certificate that could give access to a service at the moment, by name."""
+    query = select(Certificate, TinyInvitation.blueprint_name, Account, IdentityProvider) \
+        .outerjoin(TinyInvitation, col(TinyInvitation.serial_no) == Certificate.serial_no) \
+        .outerjoin(Account, col(Account.id) == TinyInvitation.account_id) \
+        .outerjoin(IdentityProvider, col(IdentityProvider.name) == Account.provider_name) \
+        .where(Certificate.time_not_after > now, Certificate.time_not_before <= now, col(Certificate.provisioner_name).is_not(None),
+               col(Certificate.serial_no).not_in(select(Revocation.serial_no)))
+    found = []
+
+    for indexed, blueprint, account, provider in session.exec(query).all():
+        cert = x509.load_pem_x509_certificate(indexed.cert_pem.encode("ascii"))
+
+        if allows_client_auth(cert):
+            found.append((indexed, _indexed_facts(cert, indexed, blueprint, account, provider)))
+
+    return sorted(found, key=lambda f: (f[1].name, f[1].serial_no))
 
 
 def matches_identity(pattern: str, identities: Iterable[str]) -> bool:

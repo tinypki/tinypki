@@ -916,6 +916,7 @@ An operator can't touch panel users, so remove those by hand. The script's own c
 Offboarding gets forgotten sometimes, so compare who has access with who should have it regularly, e.g. every quarter:
 
 * the pages "Panel users", "Accounts" and "Certificates": does everybody there still need it?
+* the pages "Services" and "Access groups", which [show who has access](services.md#access-groups) to each service: is it who should have it?
 * the identity providers and the conditions of blueprints: do they still let in the right collaborators?
 
 This lists the accounts with valid certificates, to be compared with the list of your collaborators, by hand or by a script (100 per

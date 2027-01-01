@@ -162,6 +162,32 @@ export interface Admin {
     valid_certificates: string[];
 }
 
+/** Somebody's certificate that gives access to a service, or belongs to an access group. */
+export interface Holder {
+    serial_no: string;
+    name: string;
+    blueprint: string | null;
+    provisioner: string | null;
+    time_not_after: Timestamp;
+    collaborators: string[];
+    groups: string[];
+    /** What the settings that are being previewed would change. */
+    change: "GAINS" | "LOSES" | null;
+}
+
+export interface Holders {
+    count: number;
+    gain: number;
+    lose: number;
+    /** Not all of them, if there are very many; the ones with a change first. */
+    certificates: Holder[];
+}
+
+export interface GroupPreview extends Holders {
+    /** By service, for the ones that somebody would gain or lose. */
+    services: Record<string, Holders>;
+}
+
 /** What somebody has access with; see webapp/app/internal/people.py. */
 export interface Person {
     name: string;

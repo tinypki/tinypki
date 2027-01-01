@@ -6,6 +6,7 @@ import {certificateStatus, certificateTitle, fileName, flatten, invitationStatus
 import {formatDuration, parseDuration, splitDuration} from "./duration";
 import {EMAIL_DOMAIN, fromSelfServiceForm, PRESETS, toSelfServiceForm, usernameSan} from "./identityProviders";
 import {
+    describeHolders,
     describeRule, fromRuleForm, HEADER_SETS, suggestedAcceptedProvisioners, suggestedProvisioner, toRuleForm, toServiceSettings,
     withHeaders,
 } from "./gateway";
@@ -348,4 +349,9 @@ describe("services behind the reverse proxy", () => {
         // max_length of extra_headers: somebody could choose all of them
         expect(HEADER_SETS.reduce<string[]>((names, {headers}) => withHeaders(names, headers), []).length).toBeLessThanOrEqual(50);
     });
+});
+
+it("says what a change of access means", () => {
+    expect(describeHolders({count: 1, gain: 0, lose: 0})).toBe("1 valid certificate (no change)");
+    expect(describeHolders({count: 12, gain: 2, lose: 1})).toBe("12 valid certificates (2 added, 1 removed)");
 });
