@@ -1,6 +1,6 @@
 import {DeleteOutlined, PlusOutlined} from "@ant-design/icons";
 import {Alert, App, Button, Card, Flex, Input, Table, type TableColumnsType, Tag, Tooltip, Typography} from "antd";
-import {useMemo, useState} from "react";
+import {useState} from "react";
 import {Link} from "react-router";
 
 import {useBlueprints, useDeleteInvitation, useInvitations, useMe} from "../api/queries";
@@ -14,7 +14,15 @@ import {TurnedOffAlerts, useTurnedOff} from "../components/TurnedOff";
 import {invitationStatus} from "../lib/certificates";
 import {formatDuration} from "../lib/duration";
 
-const STATUSES = ["Created", "Opened", "Issued", "Expired", "Locked", "Failed", "Deleted"];
+const STATUSES = [
+    {value: "CREATED", text: "Created"},
+    {value: "OPENED", text: "Opened"},
+    {value: "ISSUED", text: "Issued"},
+    {value: "EXPIRED", text: "Expired"},
+    {value: "LOCKED", text: "Locked"},
+    {value: "EXCEPTION", text: "Failed"},
+    {value: "DELETED", text: "Deleted"},
+];
 
 /** What the recipient needs besides the code. */
 function requirements({verify_email, verify_phone, sign_in}: Invitation): string[] {
@@ -34,18 +42,12 @@ export default function Invitations() {
     const {data: me} = useMe();
     const turnedOff = useTurnedOff().includes("INVITATIONS");
     const isAdmin = me?.role === "ADMIN";
-    const {data, error, isPending, refetch, hasNextPage, fetchNextPage, isFetchingNextPage} = useInvitations();
+    const [filters, setFilters] = useState<{ search: string; status: string[]; blueprint: string[] }>({search: "", status: [], blueprint: []});
+    const {data, error, isPending, isPlaceholderData, refetch, hasNextPage, fetchNextPage, isFetchingNextPage} = useInvitations(filters);
     const deleteInvitation = useDeleteInvitation();
     const [creating, setCreating] = useState(false);
     const [deleting, setDeleting] = useState<Invitation | null>(null);
-    const [search, setSearch] = useState("");
-
-    const rows = useMemo(() => {
-        const term = search.trim().toLowerCase();
-        return data?.pages.flat().filter((o) =>
-            [o.subject_common_name ?? "", ...o.subject_alt_names].some((name) => name.toLowerCase().includes(term))
-            || !term);
-    }, [data, search]);
+    const rows = data?.pages.flat();
 
     const columns: TableColumnsType<Invitation> = [
         {title: "ID", dataIndex: "id", width: 80, sorter: (a, b) => a.id - b.id},
@@ -68,8 +70,8 @@ export default function Invitations() {
             title: "Status",
             key: "status",
             width: 120,
-            filters: STATUSES.map((value) => ({text: value, value})),
-            onFilter: (value, o) => invitationStatus(o).text === value,
+            filters: STATUSES,
+            filteredValue: filters.status,
             render: (_, o) => <StatusTag status={invitationStatus(o)}/>,
         },
         {
@@ -81,9 +83,10 @@ export default function Invitations() {
         {
             title: "Blueprint",
             dataIndex: "blueprint_name",
+            key: "blueprint",
             width: 140,
             filters: blueprints?.map(({name}) => ({text: name, value: name})),
-            onFilter: (value, o) => o.blueprint_name === value,
+            filteredValue: filters.blueprint,
         },
         {
             title: "Created by", key: "created_by", width: 190,
@@ -133,8 +136,8 @@ export default function Invitations() {
             title="Invitations"
             description="An invitation is a one-time code that a person or device exchanges for a certificate, without any access to this panel."
             actions={<>
-                <Input.Search allowClear placeholder="Filter by name" aria-label="Filter invitations" value={search}
-                              onChange={(e) => setSearch(e.target.value)} style={{width: 240}}/>
+                <Input.Search allowClear placeholder="Filter by name" aria-label="Filter invitations" 
+                              onSearch={(value) => setFilters((old) => ({...old, search: value.trim()}))} style={{width: 240}}/>
                 <Button type="primary" icon={<PlusOutlined/>} disabled={!canInvite || turnedOff}
                         onClick={() => setCreating(true)}>
                     New invitation
@@ -157,7 +160,9 @@ export default function Invitations() {
                     size="middle"
                     columns={columns}
                     dataSource={rows}
-                    loading={isPending}
+                    loading={isPending || isPlaceholderData}
+                    onChange={(_, {status, blueprint}) => setFilters((old) => (
+                        {...old, status: (status ?? []) as string[], blueprint: (blueprint ?? []) as string[]}))}
                     scroll={{x: 1370}}
                     locale={{emptyText: "No invitations."}}
                     pagination={{defaultPageSize: 25, hideOnSinglePage: true, style: {padding: "0 16px"}}}
@@ -169,9 +174,7 @@ export default function Invitations() {
             </Card>
             {hasNextPage && (
                 <Flex vertical align="center" gap={8}>
-                    <Typography.Text type="secondary">
-                        Only the latest {data?.pages.flat().length} invitations are loaded; filters apply to them.
-                    </Typography.Text>
+                    <Typography.Text type="secondary">These are the latest {rows?.length}.</Typography.Text>
                     <Button loading={isFetchingNextPage} onClick={() => void fetchNextPage()}>Load older</Button>
                 </Flex>
             )}

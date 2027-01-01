@@ -2,9 +2,10 @@
 import pytest
 from sqlalchemy.dialects import postgresql
 
+from app.dbmodels.tinypki import InvitationStatus
 from app.internal.exc import TinyPKIError, TinyPKIErrorReason
 from app.internal.provisioner_store import decrypt_provisioner, encrypt_provisioner
-from app.routers.api_invitations import route_api_list_invitations
+from app.routers.api_invitations import ShownStatus, route_api_list_invitations
 
 
 class RecordingSession:
@@ -32,3 +33,14 @@ def test_stored_provisioner():
             decrypt_provisioner(token)
 
         assert e.value.reason is TinyPKIErrorReason.PROVISIONER_UNREADABLE
+
+
+def test_filters_of_invitations():
+    session = RecordingSession()
+    route_api_list_invitations(before_id=None, subject=None, search=" 50%_ ", status=[ShownStatus.EXPIRED, ShownStatus.ISSUED],
+                               blueprint=["guests"], session=session)
+    assert "50/%%/_" in session.sql and "blueprint_name IN ('guests')" in session.sql
+    assert "status IN ('CREATED', 'OPENED') AND tinyinvitation.expires_at <= " in session.sql
+    assert "OR tinyinvitation.status = 'ISSUED'" in session.sql
+    # every status in the database can be asked for
+    assert {s.value for s in InvitationStatus} | {"EXPIRED"} == {s.value for s in ShownStatus}

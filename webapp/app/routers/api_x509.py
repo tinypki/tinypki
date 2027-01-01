@@ -2,7 +2,7 @@ import math
 import traceback
 from datetime import datetime
 from enum import Enum
-from typing import Literal, Optional, List
+from typing import Annotated, Literal, Optional, List
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -24,7 +24,7 @@ from ..internal.api_examples import (CERT_PEM, EXPIRES_AT, FINGERPRINT, ISSUED_A
 from ..internal.cached_upstream import cached_upstream_request
 from ..internal.exc import NoCertificateToRevoke, RevokeReqStalledError, TinyPKIError, TinyPKIErrorReason
 from ..internal.exc import NoDefaultProvisioner
-from ..internal.x509_list_query import common_list_x509_certificates
+from ..internal.x509_list_query import CertificateStatus, common_list_x509_certificates
 from ..internal.x509_revoke import common_revoke
 from ..internal.x509_text import CertificateDetails, describe_certificate
 from ..middleware import app_logger
@@ -182,6 +182,9 @@ def route_api_list_x509_certificates(
             description="Filter query (part of subject, part of subject alternative name, "
                         "full serial number or full sha256 fingerprint)"
         ),
+        status: Annotated[list[CertificateStatus], Query(
+            description="Only with one of these; may be repeated. EXPIRING: valid, for 30 days at most")] = [],  # noqa: B006
+        blueprint: Annotated[list[str], Query(description="Only issued with one of these blueprints; may be repeated")] = [],  # noqa: B006
         page_no: int = Query(1, ge=1, description="Page number (indexed from 1)"),
         cursor: Optional[str] = Query(
             None,
@@ -198,7 +201,7 @@ def route_api_list_x509_certificates(
     first response on subsequent page requests so new certificates issued in the
     meantime don't shift results.
     """
-    cursor, count_certificates, certificates = common_list_x509_certificates(session, search, page_no, cursor)
+    cursor, count_certificates, certificates = common_list_x509_certificates(session, search, page_no, cursor, status, blueprint)
 
     return CertificateListResponse(
         pages=PaginationInfo(page_no=page_no, page_count=math.ceil(count_certificates / CERTS_PER_PAGE), page_size=CERTS_PER_PAGE,

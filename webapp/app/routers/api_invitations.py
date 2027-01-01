@@ -1,10 +1,11 @@
 from datetime import datetime
+from enum import Enum
 from typing import Annotated, Optional, List
 
 from fastapi import APIRouter, Body, Depends, Path, Query, Request
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import any_, literal
-from sqlmodel import Session, select, or_, col
+from sqlalchemy import ColumnElement, and_, any_, literal
+from sqlmodel import Session, func, select, or_, col
 
 from ..config import REQUIRE_CODE
 from ..dbmodels.tinypki import (Account, AdminRole, IdentityProvider, InvitationStatus, KeygenFlow, SubjectMode, TinyBlueprint,
@@ -18,6 +19,7 @@ from ..internal.invitation_logic import Names, add_invitation, delete_invitation
 from ..internal.messages import email_configured, sms_configured
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.san_utils import common_name_of
+from ..internal.util import utc_now
 from ..internal.validators import DNSNameStr, Duration, EmailStr, NonEmptyStr, PhoneNumber, SubjectAltName
 
 router = APIRouter()
@@ -166,6 +168,28 @@ class InvitationOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ShownStatus(Enum):
+    """What the panel shows: an invitation that nobody has redeemed in time doesn't get another status in the database."""
+    CREATED = "CREATED"
+    OPENED = "OPENED"
+    LOCKED = "LOCKED"
+    EXCEPTION = "EXCEPTION"
+    ISSUED = "ISSUED"
+    DELETED = "DELETED"
+    EXPIRED = "EXPIRED"
+
+
+def _is_shown_as(status: ShownStatus, now: datetime) -> ColumnElement[bool]:
+    waiting = [InvitationStatus.CREATED, InvitationStatus.OPENED]
+
+    if status is ShownStatus.EXPIRED:
+        return and_(col(TinyInvitation.status).in_(waiting), col(TinyInvitation.expires_at) <= now)
+
+    stored = InvitationStatus(status.value)
+    has_status = col(TinyInvitation.status) == stored
+    return and_(has_status, col(TinyInvitation.expires_at) > now) if stored in waiting else has_status
+
+
 class ListInvitationsResponse(BaseModel):
     invitations: list[InvitationOut]
 
@@ -195,6 +219,10 @@ def route_api_list_invitations(
         before_id: Optional[int] = Query(default=None, description="Only older ones than this id, for the next page"),
         subject: Optional[str] = Query(default=None, description="Exact Common Name, or a SAN with its type, "
                                                               "e.g. email:janusz@example.com"),
+        search: Annotated[Optional[str], Query(description="Part of the Common Name or of a SAN")] = None,
+        status: Annotated[list[ShownStatus], Query(
+            description="Only with one of these; may be repeated. EXPIRED: nobody has redeemed it in time")] = [],  # noqa: B006
+        blueprint: Annotated[list[str], Query(description="Only with one of these blueprints; may be repeated")] = [],  # noqa: B006
         session: Session = Depends(get_session)
 ) -> ListInvitationsResponse:
     """Up to 100 invitations, newest first. The codes are never returned."""
@@ -210,6 +238,19 @@ def route_api_list_invitations(
             TinyInvitation.subject_common_name == subject,
             literal(subject) == any_(col(TinyInvitation.subject_alt_names)),
         ))
+
+    if term := (search or "").strip():
+        query = query.where(or_(
+            col(TinyInvitation.subject_common_name).icontains(term, autoescape=True),
+            func.array_to_string(TinyInvitation.subject_alt_names, " ").icontains(term, autoescape=True),
+        ))
+
+    if status:
+        now = utc_now()
+        query = query.where(or_(*(_is_shown_as(s, now) for s in status)))
+
+    if blueprint:
+        query = query.where(col(TinyInvitation.blueprint_name).in_(blueprint))
 
     invitations = []
 

@@ -1210,6 +1210,38 @@ asyncio.run(main())
         check(not [i for i in self.admin("GET", "invitations")["invitations"] if i["blueprint_name"] == "old"], "its invitations")
         check(self.admin("GET", f"x509/certs/{serial_of(vic[0])}")["revocation"], "the certificate is still known")
 
+    @step("filters of certificates and invitations")
+    def filters(self) -> None:
+        code = self.admin("POST", "invitations/collaborators", **to_email("flt-100%@e2e.test"), not_after="60d")["redeem_code"]
+        first = serial_of(redeem_client_side(self.https, self.workdir, code, "flt", "/CN=flt-100%@e2e.test", "email:flt-100%@e2e.test")[0])
+        code = self.invite("guests", **to_email("flt-100x@e2e.test"), not_after="10d")["redeem_code"]
+        second = serial_of(redeem_client_side(self.https, self.workdir, code, "flt2", "/CN=flt-100x@e2e.test", "email:flt-100x@e2e.test")[0])
+        self.invite("guests", **to_email("flt-pending@e2e.test"))
+        self.admin("DELETE", f"invitations/{self.invite('guests', **to_email('flt-deleted@e2e.test'))['id']}", 204)
+
+        def certificates(query: str) -> list[str]:
+            result = self.admin("GET", f"x509/certs?search=flt-&{query}", cert=self.olga)["result"]
+            check(result["count"] == len(result["data"]), f"{query}: count")
+            return sorted(c["serial_no"] for c in result["data"])
+
+        check(certificates("") == certificates("status=VALID") == sorted([first, second]), "valid")
+        check((certificates("status=EXPIRING"), certificates("blueprint=collaborators")) == ([second], [first]), "expiring, blueprint")
+        check(certificates("blueprint=guests&blueprint=collaborators") == sorted([first, second]), "two blueprints")
+        self.admin("POST", "x509/revoke", serial_no=second, reason="superseded")
+        check((certificates("status=REVOKED"), certificates("status=EXPIRING"), certificates("status=EXPIRED"), certificates("status=VALID"))
+              == ([second], [], [], [first]), "revoked")
+        check(certificates("status=REVOKED&status=VALID") == sorted([first, second]), "two statuses")
+        self.admin("GET", "x509/certs?status=x", 422)
+
+        def invitations(query: str) -> set[str]:
+            return {i["subject_common_name"].removesuffix("@e2e.test") for i in self.admin("GET", f"invitations?search=FLT-&{query}")["invitations"]}
+
+        check(invitations("") == {"flt-100%", "flt-100x", "flt-pending", "flt-deleted"}, f"{invitations('')}")
+        check((invitations("status=CREATED"), invitations("status=DELETED&status=CREATED")) == ({"flt-pending"}, {"flt-pending", "flt-deleted"}), "status")
+        check((invitations("status=ISSUED&blueprint=collaborators"), invitations("status=EXPIRED")) == ({"flt-100%"}, set()), "blueprint")
+        check([i["subject_common_name"] for i in self.admin("GET", "invitations?search=100%25")["invitations"]] == ["flt-100%@e2e.test"],
+              "a part of the name is taken as it is")
+
     @step("old invitations and accounts are deleted")
     def old_records(self) -> None:
         def sql(query: str) -> list[str]:

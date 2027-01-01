@@ -919,6 +919,9 @@ Offboarding gets forgotten sometimes, so compare who has access with who should 
 * the pages "Services" and "Access groups", which [show who has access](services.md#access-groups) to each service: is it who should have it?
 * the identity providers and the conditions of blueprints: do they still let in the right collaborators?
 
+"Certificates" can be filtered by status and blueprint: for example, the valid ones of one blueprint, or the ones that expire within 30
+days. The API has the same filters (`GET /api/x509/certs?status=VALID&blueprint=employees`).
+
 This lists the accounts with valid certificates, to be compared with the list of your collaborators, by hand or by a script (100 per
 page; add `?page_no=2` and so on):
 ```
