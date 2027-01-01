@@ -65,20 +65,23 @@ export const useCAExpiryWebhook = (enabled: boolean) => useQuery({
     enabled,
 });
 
-export const useInvitations = ({search, status, blueprint}: { search: string; status: string[]; blueprint: string[] }) => useInfiniteQuery({
-    queryKey: ["invitations", search, status, blueprint],
+export const useInvitations = ({search, status, blueprint, created_by}: {
+    search: string; status: string[]; blueprint: string[]; created_by: string[];
+}) => useInfiniteQuery({
+    queryKey: ["invitations", search, status, blueprint, created_by],
     queryFn: async ({pageParam}) => {
         const query = new URLSearchParams([
             ...(search ? [["search", search]] : []),
             ...status.map((value) => ["status", value]),
             ...blueprint.map((value) => ["blueprint", value]),
+            ...created_by.map((value) => ["created_by", value]),
             ...(pageParam === null ? [] : [["before_id", String(pageParam)]]),
         ]);
-        return (await request<{ invitations: Invitation[] }>("GET", `/api/invitations?${query}`)).invitations;
+        return request<{ invitations: Invitation[]; creators: string[] }>("GET", `/api/invitations?${query}`);
     },
     placeholderData: keepPreviousData,
     initialPageParam: null as number | null,
-    getNextPageParam: (last) => last.length < INVITATIONS_PER_PAGE ? undefined : last[last.length - 1].id,
+    getNextPageParam: ({invitations: last}) => last.length < INVITATIONS_PER_PAGE ? undefined : last[last.length - 1].id,
     refetchInterval: REFRESH_INTERVAL_MS,
 });
 
@@ -131,10 +134,17 @@ export const useIdentityProviderTest = (enabled: boolean) => useQuery({
 /** Page size of GET /api/accounts. */
 export const ACCOUNTS_PER_PAGE = 100;
 
-export const useAccounts = ({search, page}: { search: string; page: number }) => useQuery({
-    queryKey: ["accounts", search, page],
-    queryFn: () => request<{ count: number; accounts: Account[] }>(
-        "GET", `/api/accounts?${new URLSearchParams({search, page_no: String(page)})}`),
+export const useAccounts = ({search, page, status, provider, blueprint}: {
+    search: string; page: number; status: string[]; provider: string[]; blueprint: string[];
+}) => useQuery({
+    queryKey: ["accounts", search, page, status, provider, blueprint],
+    queryFn: () => request<{ count: number; accounts: Account[]; providers: string[] }>("GET", `/api/accounts?${new URLSearchParams([
+        ["search", search],
+        ["page_no", String(page)],
+        ...status.map((value) => ["status", value]),
+        ...provider.map((value) => ["provider", value]),
+        ...blueprint.map((value) => ["blueprint", value]),
+    ])}`),
     placeholderData: keepPreviousData,
 });
 

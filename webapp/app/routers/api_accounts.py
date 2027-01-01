@@ -1,11 +1,13 @@
 from datetime import datetime
+from enum import Enum
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Path, Query, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import ColumnElement
 from sqlmodel import Session, func, or_, select, col
 
-from ..dbmodels.tinypki import Account
+from ..dbmodels.tinypki import Account, TinyInvitation
 from ..dependencies import get_session
 from ..internal.access import is_operator, operator_access
 from ..internal.audit import audit
@@ -14,7 +16,8 @@ from ..internal.account_revocation import (REVOCATION_ERRORS, check_may_block, p
 from ..internal.api_examples import ISSUED_AT, SERIAL_NO, errors
 from ..internal.util import utc_now
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
-from ..internal.self_service import account_certificates
+from ..internal.self_service import account_certificates, with_valid_certificates
+from ..internal.x509_list_query import serial_numbers
 
 router = APIRouter()
 
@@ -37,30 +40,67 @@ class AccountOut(BaseModel):
                                                                               "certificates that the account obtained")
 
 
+class AccountStatus(Enum):
+    WITH_CERTIFICATES = "WITH_CERTIFICATES"
+    WITHOUT_CERTIFICATES = "WITHOUT_CERTIFICATES"
+    BLOCKED = "BLOCKED"
+
+
+def _has_status(status: AccountStatus, now: datetime) -> ColumnElement[bool]:
+    if status is AccountStatus.BLOCKED:
+        return col(Account.blocked).is_(True)
+
+    valid = col(Account.id).in_(with_valid_certificates(now))
+    return valid if status is AccountStatus.WITH_CERTIFICATES else ~valid
+
+
 class ListAccountsResponse(BaseModel):
     count: int = Field(examples=[1], description="All that match, not only the ones on this page")
     accounts: list[AccountOut]
+    providers: list[str] = Field(examples=[["GitHub"]], description="All that accounts are from, also deleted ones, for the filter")
 
 
 @router.get("/api/accounts", summary="List accounts of identity providers that got certificates or entered one-time codes")
 @operator_access
 def route_api_list_accounts(
-        search: Annotated[Optional[str], Query(description="Part of the username, name or e-mail address")] = None,
+        search: Annotated[Optional[str], Query(
+            description="Part of the username, name or e-mail address; or the provider's whole id of the user, or the whole serial number "
+                        "of a certificate that the account obtained")] = None,
+        status: Annotated[list[AccountStatus], Query(
+            description="Only with one of these; may be repeated. Certificates count if they are valid")] = [],  # noqa: B006
+        provider: Annotated[list[str], Query(description="Only from one of these providers; may be repeated")] = [],  # noqa: B006
+        blueprint: Annotated[list[str], Query(
+            description="Only ones that obtained a certificate, valid or not, with one of these blueprints; may be repeated")] = [],  # noqa: B006
         page_no: Annotated[int, Query(ge=1, description="100 accounts per page")] = 1,
         session: Session = Depends(get_session)) -> ListAccountsResponse:
     """The ones that signed in last come first. The names and addresses are from that sign-in."""
-    query = select(Account)
+    query, now = select(Account), utc_now()
+    obtained = select(TinyInvitation.account_id).where(
+        col(TinyInvitation.serial_no).is_not(None), col(TinyInvitation.account_id).is_not(None))
 
-    if search and search.strip():
-        query = query.where(or_(*(col(column).icontains(search.strip(), autoescape=True)
-                                  for column in (Account.username, Account.name, Account.email))))
+    if term := (search or "").strip():
+        query = query.where(or_(
+            *(col(column).icontains(term, autoescape=True) for column in (Account.username, Account.name, Account.email)),
+            col(Account.subject) == term,
+            col(Account.id).in_(obtained.where(col(TinyInvitation.serial_no).in_(serial_numbers(term))))))
+
+    if status:
+        query = query.where(or_(*(_has_status(s, now) for s in status)))
+
+    if provider:
+        query = query.where(col(Account.provider_name).in_(provider))
+
+    if blueprint:
+        query = query.where(col(Account.id).in_(obtained.where(col(TinyInvitation.blueprint_name).in_(blueprint))))
 
     count = session.exec(select(func.count()).select_from(query.subquery())).one()
     accounts = session.exec(query.order_by(col(Account.last_sign_in_at).desc(), col(Account.id))
                             .offset((page_no - 1) * ACCOUNTS_PER_PAGE).limit(ACCOUNTS_PER_PAGE)).all()
-    certificates = account_certificates(session, [a.id for a in accounts], utc_now())
+    certificates = account_certificates(session, [a.id for a in accounts], now)
 
-    return ListAccountsResponse(count=count, accounts=[
+    providers = session.exec(select(Account.provider_name).distinct().order_by(Account.provider_name)).all()
+
+    return ListAccountsResponse(count=count, providers=list(providers), accounts=[
         AccountOut(**a.model_dump(), valid_certificates=[c.serial_no for c in certificates[a.id]]) for a in accounts])
 
 

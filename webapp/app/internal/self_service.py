@@ -11,7 +11,7 @@ from enum import Enum
 from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import update
+from sqlalchemy import Select, select as sa_select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlmodel import Session, or_, select, col
 
@@ -215,6 +215,14 @@ def account_certificates(session: Session, account_ids: list[int], now: datetime
             out[account_id].append(cert)
 
     return out
+
+
+def with_valid_certificates(now: datetime) -> Select:
+    """Ids of the accounts for which account_certificates() finds any."""
+    return sa_select(col(TinyInvitation.account_id)) \
+        .join(Certificate, col(Certificate.serial_no) == TinyInvitation.serial_no) \
+        .where(col(TinyInvitation.account_id).is_not(None), col(Certificate.serial_no).not_in(select(Revocation.serial_no)),
+               col(Certificate.time_not_after) > now)
 
 
 def cancel_pending(session: Session, account_id: int, *, blueprint_name: Optional[str] = None, commit: bool = True) -> None:

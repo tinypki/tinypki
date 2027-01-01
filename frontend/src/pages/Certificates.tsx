@@ -1,18 +1,19 @@
-import {Card, Input, Select, Table, type TableColumnsType, Typography} from "antd";
-import {Link, useSearchParams} from "react-router";
+import {Card, Table, type TableColumnsType, Typography} from "antd";
+import {Link} from "react-router";
 
 import {useBlueprints, useCertificates} from "../api/queries";
 import type {Certificate} from "../api/types";
+import {FilterSearch, FilterSelect, named, useFilters} from "../components/Filters";
 import {Page, QueryError} from "../components/Page";
 import {Empty, StatusTag, Tags} from "../components/Tags";
 import {TimeText} from "../components/TimeText";
 import {certificateStatus, certificateTitle} from "../lib/certificates";
 
 const STATUSES = [
-    {value: "VALID", text: "Valid"},
-    {value: "EXPIRING", text: "Expires within 30 days"},
-    {value: "EXPIRED", text: "Expired"},
-    {value: "REVOKED", text: "Revoked"},
+    {value: "VALID", label: "Valid"},
+    {value: "EXPIRING", label: "Expires within 30 days"},
+    {value: "EXPIRED", label: "Expired"},
+    {value: "REVOKED", label: "Revoked"},
 ];
 
 const COLUMNS: TableColumnsType<Certificate> = [
@@ -56,28 +57,14 @@ const COLUMNS: TableColumnsType<Certificate> = [
 ];
 
 export default function Certificates() {
-    const [params, setParams] = useSearchParams();
-    const search = params.get("search") ?? "";
-    const status = params.getAll("status");
-    const blueprint = params.getAll("blueprint");
+    const {params, setParams, changedParams, change, filtered, search, values: {status, blueprint}} = useFilters("status", "blueprint");
     const {data: blueprints} = useBlueprints();
-    const filtered = !!search || status.length > 0 || blueprint.length > 0;
     const page = Math.max(1, Number.parseInt(params.get("page") ?? "", 10) || 1);
     const {data, error, isPending, isPlaceholderData, refetch} =
         useCertificates({search, page, cursor: params.get("cursor"), status, blueprint});
 
-    /** Everything that is filtered by, without the page. */
-    const filters = (changed: { search?: string; status?: string[]; blueprint?: string[] } = {}) => {
-        const all = {search, status, blueprint, ...changed};
-        return new URLSearchParams([
-            ...(all.search ? [["search", all.search]] : []),
-            ...all.status.map((value) => ["status", value]),
-            ...all.blueprint.map((value) => ["blueprint", value]),
-        ]);
-    };
-
     const goTo = (nextPage: number) => {
-        const next = filters();
+        const next = changedParams();
 
         if (nextPage > 1) {
             next.set("page", String(nextPage));
@@ -96,22 +83,11 @@ export default function Certificates() {
             title="Certificates"
             description="Every X.509 certificate issued by your Step CA, newest first."
             actions={<>
-                <Select mode="multiple" allowClear placeholder="Any status" aria-label="Status" style={{minWidth: 150}} value={status}
-                        options={STATUSES.map(({value, text}) => ({value, label: text}))}
-                        onChange={(value) => setParams(filters({status: value}))}/>
-                <Select mode="multiple" allowClear placeholder="Any blueprint" aria-label="Blueprint" style={{minWidth: 150}} value={blueprint}
-                        options={blueprints?.map(({name}) => ({value: name, label: name}))}
-                        onChange={(value) => setParams(filters({blueprint: value}))}/>
-                <Input.Search
-                    key={search}
-                    defaultValue={search}
-                    allowClear
-                    enterButton
-                    placeholder="Name, serial number or fingerprint"
-                    aria-label="Search certificates"
-                    style={{width: 340, maxWidth: "100%"}}
-                    onSearch={(value) => setParams(filters({search: value.trim()}))}
-                />
+                <FilterSelect label="status" value={status} options={STATUSES} onChange={(value) => change({status: value})}/>
+                <FilterSelect label="blueprint" value={blueprint} options={named(blueprints?.map((o) => o.name))}
+                              onChange={(value) => change({blueprint: value})}/>
+                <FilterSearch value={search} placeholder="Name, serial number or fingerprint" label="Search certificates"
+                              onSearch={(value) => change({search: value})}/>
             </>}
         >
             <QueryError error={error} onRetry={() => void refetch()}/>

@@ -87,6 +87,11 @@ def _read_cursor(cursor: str) -> datetime:
     return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
 
 
+def serial_numbers(search: str) -> list[str]:
+    """The serial numbers that somebody may mean: decimal, as the panel shows them, or hexadecimal."""
+    return [search, str(int(search, 16))] if re.fullmatch(r"[0-9a-fA-F]+", search) else [search]
+
+
 def _search_conditions(search: str) -> list:
     if not search:
         return []
@@ -95,11 +100,8 @@ def _search_conditions(search: str) -> list:
     found = [
         col(Certificate.subject_name).ilike(pattern),
         func.array_to_string(Certificate.subject_alt_names, " ").ilike(pattern),
-        col(Certificate.serial_no) == search,
+        col(Certificate.serial_no).in_(serial_numbers(search)),
         col(Certificate.fingerprint_sha256) == search,
     ]
-
-    if re.fullmatch(r"[0-9a-fA-F]+", search):
-        found.append(col(Certificate.serial_no) == str(int(search, 16)))
 
     return [or_(*found)]

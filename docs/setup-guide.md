@@ -919,14 +919,17 @@ Offboarding gets forgotten sometimes, so compare who has access with who should 
 * the pages "Services" and "Access groups", which [show who has access](services.md#access-groups) to each service: is it who should have it?
 * the identity providers and the conditions of blueprints: do they still let in the right collaborators?
 
-"Certificates" can be filtered by status and blueprint: for example, the valid ones of one blueprint, or the ones that expire within 30
-days. The API has the same filters (`GET /api/x509/certs?status=VALID&blueprint=employees`).
+"Certificates", "Invitations" and "Accounts" can be filtered by status and blueprint, invitations also by who created them, and accounts by
+their provider: for example, the valid certificates of one blueprint, the ones that expire within 30 days, or the accounts that have no
+valid certificate any more. The search finds invitations also by the account that redeemed them, and both invitations and accounts by the
+serial number of a certificate. The filters are in the page's address, so you can bookmark it. The API has the same ones
+(`GET /api/x509/certs?status=VALID&blueprint=employees`).
 
 This lists the accounts with valid certificates, to be compared with the list of your collaborators, by hand or by a script (100 per
-page; add `?page_no=2` and so on):
+page; add `&page_no=2` and so on):
 ```
-curl -fsS --cert offboarding.pem --cacert root_ca.crt "$TINYPKI/api/accounts" |
-  jq -r '.accounts[] | select(.valid_certificates != []) | [.id, .provider_name, .username, .email] | @tsv'
+curl -fsS --cert offboarding.pem --cacert root_ca.crt "$TINYPKI/api/accounts?status=WITH_CERTIFICATES" |
+  jq -r '.accounts[] | [.id, .provider_name, .username, .email] | @tsv'
 ```
 A short validity of certificates is a review of its own: whoever has to sign in again every 30 days gets no new certificate
 once they no longer meet the blueprint's conditions.

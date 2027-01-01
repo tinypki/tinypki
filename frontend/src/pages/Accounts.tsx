@@ -1,11 +1,12 @@
 import {StopOutlined, UnlockOutlined, UserDeleteOutlined} from "@ant-design/icons";
-import {App, Button, Card, Flex, Input, Table, type TableColumnsType, Tag, Tooltip, Typography} from "antd";
+import {App, Button, Card, Flex, Table, type TableColumnsType, Tag, Tooltip, Typography} from "antd";
 import {useState} from "react";
 import {Link} from "react-router";
 
-import {ACCOUNTS_PER_PAGE, useAccounts, useSetAccountBlocked} from "../api/queries";
+import {ACCOUNTS_PER_PAGE, useAccounts, useBlueprints, useSetAccountBlocked} from "../api/queries";
 import type {Account} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
+import {FilterSearch, FilterSelect, named, useFilters} from "../components/Filters";
 import {Page, QueryError} from "../components/Page";
 import {EndAccessModal} from "../components/PersonAccess";
 import {Empty} from "../components/Tags";
@@ -14,16 +15,34 @@ import {TimeText} from "../components/TimeText";
 /** As in the webapp's internal/enrollment.py. */
 const WRONG_CODES_LIMIT = 5;
 
+const STATUSES = [
+    {value: "WITH_CERTIFICATES", label: "Has valid certificates"},
+    {value: "WITHOUT_CERTIFICATES", label: "No valid certificates"},
+    {value: "BLOCKED", label: "Blocked"},
+];
+
 const accountName = (o: Account) => o.username ?? o.email ?? o.subject;
 
 export default function Accounts() {
     const {message} = App.useApp();
-    const [search, setSearch] = useState("");
-    const [page, setPage] = useState(1);
-    const {data, error, isPending, refetch} = useAccounts({search, page});
+    const {params, setParams, changedParams, change, filtered, search, values: {status, provider, blueprint}} =
+        useFilters("status", "provider", "blueprint");
+    const page = Math.max(1, Number.parseInt(params.get("page") ?? "", 10) || 1);
+    const {data: blueprints} = useBlueprints();
+    const {data, error, isPending, isPlaceholderData, refetch} = useAccounts({search, page, status, provider, blueprint});
     const setBlocked = useSetAccountBlocked();
     const [blocking, setBlocking] = useState<Account | null>(null);
     const [ending, setEnding] = useState<string | null>(null);
+
+    const goTo = (nextPage: number) => {
+        const next = changedParams();
+
+        if (nextPage > 1) {
+            next.set("page", String(nextPage));
+        }
+
+        setParams(next);
+    };
 
     const unblock = async (account: Account) => {
         try {
@@ -85,17 +104,21 @@ export default function Accounts() {
         <Page
             title="Accounts"
             description="Collaborators who got a certificate, or entered a one-time code, after signing in with an identity provider. Deleting their account there doesn't affect certificates they already have: block them here."
-            actions={<Input.Search allowClear placeholder="Search by name or e-mail" aria-label="Search accounts"
-                                   onSearch={(value) => {
-                                       setSearch(value);
-                                       setPage(1);
-                                   }} style={{width: 280}}/>}
+            actions={<>
+                <FilterSelect label="status" value={status} options={STATUSES} onChange={(value) => change({status: value})}/>
+                <FilterSelect label="provider" value={provider} options={named(data?.providers)}
+                              onChange={(value) => change({provider: value})}/>
+                <FilterSelect label="blueprint" value={blueprint} options={named(blueprints?.map((o) => o.name))}
+                              onChange={(value) => change({blueprint: value})}/>
+                <FilterSearch value={search} placeholder="Name, e-mail, provider's ID or serial number" label="Search accounts"
+                              onSearch={(value) => change({search: value})}/>
+            </>}
         >
             <QueryError error={error} onRetry={() => void refetch()}/>
             <Card styles={{body: {padding: 0}}}>
-                <Table size="middle" rowKey="id" columns={columns} dataSource={data?.accounts} loading={isPending}
-                       scroll={{x: 900}} locale={{emptyText: "No accounts."}}
-                       pagination={{current: page, total: data?.count, pageSize: ACCOUNTS_PER_PAGE, onChange: setPage,
+                <Table size="middle" rowKey="id" columns={columns} dataSource={data?.accounts} loading={isPending || isPlaceholderData}
+                       scroll={{x: 900}} locale={{emptyText: filtered ? "No accounts match." : "No accounts."}}
+                       pagination={{current: page, total: data?.count, pageSize: ACCOUNTS_PER_PAGE, onChange: goTo,
                            showSizeChanger: false, hideOnSinglePage: true, style: {padding: "0 16px"}}}/>
             </Card>
             {ending && <EndAccessModal names={[ending]} onClose={() => setEnding(null)}/>}
