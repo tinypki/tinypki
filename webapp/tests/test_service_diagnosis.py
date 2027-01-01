@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from app.dbmodels.tinypki import Service
-from app.internal import service_diagnosis
+from app.internal import gateway, service_diagnosis
 from app.internal.service_diagnosis import Result, _check_upstream, is_own_address
 
 
@@ -55,6 +55,16 @@ def test_answers(port, monkeypatch, host, result, text):
     Handler.hosts.clear()
     check = _check_upstream(service(f"http://127.0.0.1:{port}", upstream_host=host))
     assert (check.result, text in check.message, Handler.hosts) == (result, True, [host or "x.test"]), check
+
+
+@pytest.mark.parametrize("services_port, host, sent", [
+    (443, None, "x.test"), (8444, None, "x.test:8444"), (8444, "wiki.lan", "wiki.lan")])
+def test_sends_the_same_host_as_the_gateway(port, monkeypatch, services_port, host, sent):
+    monkeypatch.setattr(service_diagnosis, "is_own_address", lambda _: False)
+    monkeypatch.setattr(gateway, "TINYPKI_SERVICES_PORT", services_port)
+    Handler.hosts.clear()
+    _check_upstream(service(f"http://127.0.0.1:{port}", upstream_host=host))
+    assert Handler.hosts == [sent]
 
 
 def test_no_answer(port, monkeypatch):
