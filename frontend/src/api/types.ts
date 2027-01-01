@@ -77,6 +77,8 @@ export interface CertificateContents {
 }
 
 export interface CertificateDetails extends Certificate {
+    /** Who signed in with an identity provider to get it. */
+    account: { id: number; name: string; provider_name: string; blocked: boolean } | null;
     /** null: TinyPKI can't read the certificate. */
     details: CertificateContents | null;
 }

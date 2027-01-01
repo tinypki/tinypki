@@ -9,12 +9,14 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.serialization import Encoding
 from fastapi import APIRouter, Path, Query, Depends, Request
 from pydantic import BaseModel, Field
-from sqlmodel import Session, select
+from sqlmodel import Session, select, col
 
 from ..config import CERTS_PER_PAGE
 from ..dbmodels.index import Revocation, Certificate
+from ..dbmodels.tinypki import Account, TinyInvitation
 from ..dependencies import get_session, SessionDep
 from ..internal.access import is_operator, operator_access
+from ..internal.account_revocation import check_may_block, prevent_new_certificates, revoke_account_certificates
 from ..internal.audit import audit
 from ..internal.admins import is_panel_certificate
 from ..internal.api_examples import (CERT_PEM, EXPIRES_AT, FINGERPRINT, ISSUED_AT, PROVISIONER_ID, REVOKED_AT, ROOT_PEM,
@@ -77,11 +79,25 @@ class CertificateOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class CertificateAccount(BaseModel):
+    id: int = Field(examples=[7])
+    name: str = Field(examples=["janusz"])
+    provider_name: str = Field(examples=["GitHub"])
+    blocked: bool = Field(examples=[False])
+
+
 class CertificateDetailsOut(CertificateOut):
+    account: Optional[CertificateAccount] = Field(
+        examples=[None], description="Who signed in with an identity provider to get it. null: nobody did")
     details: Optional[CertificateDetails] = Field(
         examples=[describe_certificate(x509.load_pem_x509_certificate(CERT_PEM.encode("ascii"))).model_dump()],
         description="Everything else the certificate contains, as in the output of `openssl x509 -text`; null if TinyPKI "
                     "can't read the certificate")
+
+
+def _account_of(session: Session, serial_no: str) -> Optional[Account]:
+    return session.exec(select(Account).join(TinyInvitation, col(TinyInvitation.account_id) == Account.id)
+                        .where(TinyInvitation.serial_no == serial_no)).first()
 
 
 def _describe(cert_pem: str, serial_no: str) -> Optional[CertificateDetails]:
@@ -195,7 +211,12 @@ def route_api_get_x509_certificate(
     if not cert:
         raise TinyPKIError(404, TinyPKIErrorReason.OBJECT_NOT_FOUND)
 
-    return CertificateDetailsOut(**CertificateOut.model_validate(cert).model_dump(), details=_describe(cert.cert_pem, serial_no))
+    account = _account_of(session, serial_no)
+
+    return CertificateDetailsOut(
+        **CertificateOut.model_validate(cert).model_dump(), details=_describe(cert.cert_pem, serial_no),
+        account=CertificateAccount(id=account.id, name=account.username or account.email or account.subject,
+                                   provider_name=account.provider_name, blocked=account.blocked) if account else None)
 
 
 @router.get("/api/x509/authorities", summary="Get the certificates of the CA",
@@ -236,6 +257,12 @@ class RevocationRequestData(BaseModel):
                     "'cessationOfOperation' for routine decommission.",
         examples=[RevocationReasonKey.keyCompromise]
     )
+    block_account: bool = Field(
+        default=False,
+        description="Also block the account that obtained the certificate by signing in with an identity provider, and revoke all "
+                    "of its other certificates (reason: affiliationChanged). Otherwise its owner can sign in and get another "
+                    "one, if a blueprint is available to them without an invitation. If this fails, it can be repeated"
+    )
 
 
 class RevocationResponseData(BaseModel):
@@ -250,6 +277,7 @@ class RevocationResponseData(BaseModel):
         200: {"description": "Certificate successfully revoked"},
         **errors(
             (400, TinyPKIErrorReason.REVOKE_ALREADY_REVOKED),
+            (400, (TinyPKIErrorReason.INVALID_REQUEST, "Nobody signed in to get this certificate, so there is no account to block.")),
             (403, TinyPKIErrorReason.PANEL_USER_PROTECTED),
             (404, TinyPKIErrorReason.REVOKE_NO_CERT_FOUND),
             (404, TinyPKIErrorReason.NO_DEFAULT_PROVISIONER),
@@ -275,10 +303,23 @@ async def route_api_x509_revoke(
     if cert and is_operator(request) and is_panel_certificate(session, cert):
         raise TinyPKIError(403, TinyPKIErrorReason.PANEL_USER_PROTECTED)
 
+    account = _account_of(session, data.serial_no) if data.block_account else None
+
+    if data.block_account:
+        if not account:
+            raise TinyPKIError(400, TinyPKIErrorReason.INVALID_REQUEST,
+                               "Nobody signed in to get this certificate, so there is no account to block.")
+
+        check_may_block(session, account.id, operator=is_operator(request))
+        # first, so that they can't get another one in the meantime
+        await prevent_new_certificates(session, account)
+
     try:
         await common_revoke(session, data.serial_no, RevocationReason[data.reason.value])
     except CertAlreadyRevokedError:
-        raise TinyPKIError(400, TinyPKIErrorReason.REVOKE_ALREADY_REVOKED)
+        # with the account, this may be the second attempt
+        if not account:
+            raise TinyPKIError(400, TinyPKIErrorReason.REVOKE_ALREADY_REVOKED)
     except NoDefaultProvisioner:
         raise TinyPKIError(404, TinyPKIErrorReason.NO_DEFAULT_PROVISIONER)
     except NoCertificateToRevoke:
@@ -293,6 +334,12 @@ async def route_api_x509_revoke(
 
     audit("Certificate revoked", by=request.state.auth_client_cert["identity"], serial_no=data.serial_no, reason=data.reason.value,
           subject=cert and cert.subject_name, alt_names=cert and cert.subject_alt_names)
+
+    if account:
+        account_id = account.id
+        serials = await revoke_account_certificates(session, [account_id])
+        audit("Account blocked", account_id=account_id, revoked_certificates=serials, by=request.state.auth_client_cert["identity"])
+
     return RevocationResponseData(status="ok")
 
 
