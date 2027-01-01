@@ -74,7 +74,7 @@ export default function Admins() {
     const [inviting, setInviting] = useState(false);
     const [removing, setRemoving] = useState<Admin | null>(null);
     const turnedOff = useTurnedOff().includes("INVITATIONS");
-    const canInvite = !turnedOff && !!blueprints?.some((o) => o.grants_role);
+    const canInvite = !turnedOff && !!blueprints?.some((o) => o.grants_role && !o.archived);
     // the last one who can still sign in: identities without a valid certificate don't count
     const isLast = (admin: Admin) => {
         const others = data?.filter((o) => o.role === "ADMIN" && o.identity !== admin.identity) ?? [];

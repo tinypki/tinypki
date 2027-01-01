@@ -30,6 +30,7 @@ const invitationName = (o: Invitation) => o.subject_common_name ?? o.subject_alt
 export default function Invitations() {
     const {message} = App.useApp();
     const {data: blueprints} = useBlueprints();
+    const canInvite = !!blueprints?.some((o) => !o.archived);
     const {data: me} = useMe();
     const turnedOff = useTurnedOff().includes("INVITATIONS");
     const isAdmin = me?.role === "ADMIN";
@@ -134,7 +135,7 @@ export default function Invitations() {
             actions={<>
                 <Input.Search allowClear placeholder="Filter by name" aria-label="Filter invitations" value={search}
                               onChange={(e) => setSearch(e.target.value)} style={{width: 240}}/>
-                <Button type="primary" icon={<PlusOutlined/>} disabled={!blueprints?.length || turnedOff}
+                <Button type="primary" icon={<PlusOutlined/>} disabled={!canInvite || turnedOff}
                         onClick={() => setCreating(true)}>
                     New invitation
                 </Button>
@@ -142,7 +143,7 @@ export default function Invitations() {
         >
             <TurnedOffAlerts features={["INVITATIONS"]}
                              consequences="None can be created, and the codes of existing ones are refused."/>
-            {blueprints?.length === 0 && (
+            {blueprints && !canInvite && (
                 isAdmin
                     ? <Alert type="warning" showIcon title="Create a blueprint first"
                              description={<>Invitations are based on <Link to="/blueprints">blueprints</Link>.</>}/>

@@ -1104,6 +1104,11 @@ asyncio.run(main())
         check(code_of(browser.redeem("POST", "start", 400, blueprint="members")) == "NAME_IS_ADMIN", "self-service with another provisioner")
         own = browser.collect(self.workdir, "uma-own", "/CN=uma", "email:uma@e2e.test", blueprint="for-services")
         check([self.https.json("GET", "/api/me", cert=c)["role"] for c in (panel, invited, own)] == ["OPERATOR", None, None], "only one is for the panel")
+        for archived, expected in ((True, False), (False, True)):
+            self.admin("PUT", "blueprints/for-services/archived", 204, archived=archived)
+            offers = [o["blueprint"] for o in browser.redeem("GET", "session")["offers"]]
+            check(("for-services" in offers) is expected, f"self-service, archived={archived}: {offers}")
+
         # a username isn't confirmed
         other = Browser(self.https)
         other.sign_in({**gh_user(52, "olga", "staff"), "emails": [{"email": "o52@e2e.test", "primary": True, "verified": True}]}, "GitHub")
@@ -1140,7 +1145,7 @@ asyncio.run(main())
         check("uma@e2e.test" not in [a["identity"] for a in self.admin("GET", "admins")["admins"]], "not a panel user")
         self.admin("POST", "people/nobody@e2e.test/end-access", 204)
 
-    @step("deleting blueprints")
+    @step("archiving and deleting blueprints")
     def deleting_blueprints(self) -> None:
         settings = {**self.blueprint, "provisioner_name": "collaborators", "subject_mode": "SIMPLE_EMAIL"}
         self.admin("POST", "blueprints", 201, name="old", **settings)
@@ -1155,6 +1160,10 @@ asyncio.run(main())
             check(all(r in message for r in reasons), f"why it can't be deleted: {message}")
 
         refused("1 valid certificate and 1 pending invitation.")
+        self.admin("PUT", "blueprints/old/archived", 204, archived=True)
+        check(code_of(self.invite("old", expect=409, **to_email("vic@e2e.test"))) == "BLUEPRINT_ARCHIVED", "a new invitation")
+        check(self.admin("PUT", "blueprints/old", **settings)["archived"], "changing the settings doesn't undo it")
+        check(self.https.request("GET", "/api/me", cert=vic)[0] == 200, "its certificate works")
         self.admin("DELETE", f"invitations/{pending['id']}", 204)
         refused("1 valid certificate.")
         self.admin("POST", "x509/revoke", serial_no=serial_of(vic[0]), reason="superseded")

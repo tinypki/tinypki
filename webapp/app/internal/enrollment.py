@@ -231,9 +231,10 @@ class Offer:
     problem: Optional[str] = None
 
 
-def self_service_blueprints(session: Session, provider: Optional[str] = None) -> list[tuple[TinyBlueprint, SelfService]]:
+def self_service_blueprints(session: Session, provider: Optional[str] = None, *,
+                            include_archived: bool = False) -> list[tuple[TinyBlueprint, SelfService]]:
     blueprints = session.exec(select(TinyBlueprint).order_by(TinyBlueprint.name)).all()
-    found = [(b, SelfService(**b.self_service)) for b in blueprints if b.self_service]
+    found = [(b, SelfService(**b.self_service)) for b in blueprints if b.self_service and (include_archived or not b.archived)]
     return [(b, s) for b, s in found if provider in (None, s.provider)]
 
 

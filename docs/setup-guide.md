@@ -630,7 +630,8 @@ allow operators to. Change it under "Blueprints", or create more:
 | Invitation validity | how long the code can be used |
 | Default certificate validity | how long the certificate works; it can be changed for each invitation, up to the provisioner's limit (1 year for `collaborators`, 2 years for `tinypki`) |
 
-A blueprint can be deleted once none of its certificates is valid, none of its invitations can be redeemed and no
+Archive a blueprint that you don't want to use any more: it can't be chosen for new invitations, and nobody gets a certificate with it on
+their own, but its certificates, pending invitations, rules of access groups and webhook keep working. It can be deleted once none of its certificates is valid, none of its invitations can be redeemed and no
 [access group](services.md) has a rule with it. The records of its old invitations are deleted with it.
 
 Then choose the blueprint under "Invitations", enter the names, and give the person the link and the code. Whoever has the code can use

@@ -139,6 +139,8 @@ export interface BlueprintSettings {
 
 export interface Blueprint extends BlueprintSettings {
     name: string;
+    /** Can't be used for anything new. */
+    archived: boolean;
 }
 
 export interface Provisioner {

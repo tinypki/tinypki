@@ -222,6 +222,12 @@ export const useDeleteAccessGroup = () => useApiMutation(
     ACCESS,
 );
 
+export const useArchiveBlueprint = () => useApiMutation(
+    ({name, archived}: { name: string; archived: boolean }) =>
+        request<void>("PUT", `/api/blueprints/${enc(name)}/archived`, {archived}),
+    ["blueprints"],
+);
+
 export const useDeleteBlueprint = () => useApiMutation(
     (name: string) => request<void>("DELETE", `/api/blueprints/${enc(name)}`),
     ["blueprints", "invitations"],

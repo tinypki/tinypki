@@ -286,7 +286,7 @@ export function InvitationDrawer({open, panel = false, onClose}: {
     panel?: boolean;
     onClose: () => void;
 }) {
-    const {data: blueprints} = useBlueprints();
+    const blueprints = useBlueprints().data?.filter((o) => !o.archived);
     const [created, setCreated] = useState<CreatedInvitation | null>(null);
     const forPanel = blueprints?.filter((o) => o.grants_role) ?? [];
     const others = blueprints?.filter((o) => !o.grants_role) ?? [];
