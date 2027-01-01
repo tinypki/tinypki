@@ -10,7 +10,7 @@ from ..dbmodels.tinypki import AdminRole, TinyInvitation
 from ..dependencies import get_session
 from ..internal.access import is_operator, operator_access
 from ..internal.account_revocation import REVOCATION_ERRORS
-from ..internal.admins import is_panel_certificate, sign_in_provisioners
+from ..internal.admins import is_panel_certificate, sign_in_provisioners, taking_access
 from ..internal.api_examples import EXPIRES_AT, SERIAL_NO, errors
 from ..internal.audit import audit
 from ..internal.exc import TinyPKIErrorReason
@@ -89,7 +89,9 @@ async def route_api_end_access(name: PersonName, request: Request, session: Sess
     if is_operator(request):
         check_may_end_access(session, find_person(session, name, utc_now()))
 
-    ended = await end_access(session, name)
+    async with taking_access:
+        ended = await end_access(session, name)
+
     audit("Access of somebody ended", name=name, revoked_certificates=ended.revoked_certificates,
           blocked_accounts=ended.blocked_accounts, deleted_invitations=ended.deleted_invitations,
           by=request.state.auth_client_cert["identity"])

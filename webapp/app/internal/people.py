@@ -87,6 +87,7 @@ async def end_access(session: Session, name: str) -> Ended:
     """
     Blocks the accounts, deletes the invitations, revokes the certificates and removes the panel user, in this order, so that nothing
     new can be obtained in the meantime. Stops at the first error, and may be repeated then. Returns what was affected.
+    The caller holds taking_access.
     """
     person = find_person(session, name, utc_now())
 
