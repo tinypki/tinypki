@@ -49,11 +49,20 @@ def check_panel_names(session: Session, cn: Optional[str], sans: list[str], sour
             raise TinyPKIError(400, TinyPKIErrorReason.NAME_IS_ADMIN)
 
 
+def check_other_names(session: Session, identities: list[str]) -> None:
+    """
+    For an invitation to the panel, which makes its first identity a panel user. The certificate signs in as the first of its names
+    that belongs to one, DNS names before e-mail addresses (cert_identities), so none of the others can be a panel user's.
+    """
+    if find_admin(session, [i for i in identities if i != identities[0]]):
+        raise TinyPKIError(409, TinyPKIErrorReason.PANEL_NAME_OF_ANOTHER)
+
+
 async def check_invitation_names(session: Session, cn: Optional[str], sans: list[str],
                                  grants_role: Optional[AdminRole], source: Names, provisioner: str) -> list[str]:
     """
-    Refuse reserved names, names of panel users where they can't be used (check_panel_names), and invitations to the panel
-    without a usable identity. Returns the invitation's identities.
+    Refuse reserved names, names of panel users where they can't be used (check_panel_names, check_other_names), and invitations to
+    the panel without a usable identity. Returns the invitation's identities.
 
     Refuses a CN without a SAN too: Step CA would make a SAN of it, and guess whether it's a host or an e-mail address.
     """
@@ -68,6 +77,8 @@ async def check_invitation_names(session: Session, cn: Optional[str], sans: list
     if grants_role:
         if not identities:
             raise TinyPKIError(400, TinyPKIErrorReason.ADMIN_INVITATION_WITHOUT_IDENTITY)
+
+        check_other_names(session, identities)
     else:
         check_panel_names(session, cn, sans, source, provisioner)
 
@@ -84,20 +95,21 @@ def source_of(session: Session, invitation: TinyInvitation) -> Names:
 
 def check_not_panel_user(session: Session, invitation: TinyInvitation, provisioner: str) -> None:
     """
-    The last check before a certificate that gives no access to the panel is issued: whether its name has become a panel user's,
-    or the provisioner has been allowed for signing in (admins.py's set_sign_in() does the same as the following).
+    The last check before a certificate is issued: whether one of its names has become a panel user's (other than the one that an
+    invitation to the panel is for), or the provisioner has been allowed for signing in (admins.py's set_sign_in() does the same as
+    the following).
 
     The invitation is LOCKED already. Whoever is making the name a panel user's at the same time holds the lock: either they are done
     when this gets it, and are found here, or they get it later, and find the invitation (_check_no_certificates).
     """
-    if invitation.grants_role:
-        return
-
     lock(session, "names")
 
     try:
-        check_panel_names(session, invitation.subject_common_name, invitation.subject_alt_names, source_of(session, invitation),
-                          provisioner)
+        if invitation.grants_role:
+            check_other_names(session, invitation_identities(invitation.subject_alt_names))
+        else:
+            check_panel_names(session, invitation.subject_common_name, invitation.subject_alt_names, source_of(session, invitation),
+                              provisioner)
     finally:
         # gives the lock back
         session.commit()
@@ -208,12 +220,13 @@ def add_invitation(session: Session, invitation: TinyInvitation) -> None:
     """If it gives access to the panel, its identity (its first DNS or e-mail SAN) is registered as a panel user."""
     try:
         if invitation.grants_role:
-            identity = invitation_identities(invitation.subject_alt_names)[0]
+            identities = invitation_identities(invitation.subject_alt_names)
             # Again, and until the commit no certificate with this name can get past check_not_panel_user()
             lock(session, "names")
             session.expire_all()
-            _check_panel_user(session, invitation.grants_role, identity)
-            add_admin(session, identity, invitation.grants_role, invitation.created_by)
+            check_other_names(session, identities)
+            _check_panel_user(session, invitation.grants_role, identities[0])
+            add_admin(session, identities[0], invitation.grants_role, invitation.created_by)
 
         session.add(invitation)
         session.commit()

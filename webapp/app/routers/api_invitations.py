@@ -310,6 +310,7 @@ def _check_verification(session: Session, body: InvitationCreateRequest) -> None
     (403, TinyPKIErrorReason.PANEL_USER_PROTECTED),
     (404, (TinyPKIErrorReason.OBJECT_NOT_FOUND, "Blueprint not found.")),
     (409, TinyPKIErrorReason.BLUEPRINT_ARCHIVED),
+    (409, TinyPKIErrorReason.PANEL_NAME_OF_ANOTHER),
     (409, TinyPKIErrorReason.PANEL_ROLE_DIFFERS),
     (409, TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES),
 ))

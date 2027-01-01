@@ -560,7 +560,8 @@ Who becomes a panel user depends on the blueprint's setting "Access to this pane
 it: the invitation's identity (its first DNS or e-mail SAN) can sign in. Everyone invited with any
 other blueprint is a regular user, so create at least one more blueprint for them, and one with the role "Operator" if you
 need it. Changing this setting of a blueprint applies to new invitations only. Somebody who already has the other role can't
-be invited; change their role instead. Panel users can have another certificate, for [services](services.md), with a blueprint
+be invited; change their role instead. The other names in such an invitation can't be those of other panel users, whom the
+certificate could sign in as. Panel users can have another certificate, for [services](services.md), with a blueprint
 whose provisioner isn't allowed for signing in, such as [`collaborators`](#a-provisioner-for-people): invited by an administrator, not by an
 operator, or on their own, with an e-mail address that their account has confirmed. It doesn't let them in to the panel. Blueprints with a provisioner
 that is allowed for signing in can't use a panel user's identity. A name that isn't

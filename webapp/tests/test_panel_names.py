@@ -1,9 +1,12 @@
 """Whose certificates can have the name of a panel user."""
+import asyncio
+
 import pytest
 
-from app.internal import invitation_logic
+from app.dbmodels.tinypki import AdminRole, TinyInvitation
+from app.internal import admins, invitation_logic
 from app.internal.exc import TinyPKIError
-from app.internal.invitation_logic import Names, check_panel_names
+from app.internal.invitation_logic import Names, check_invitation_names, check_not_panel_user, check_panel_names
 
 ADMIN, OPERATOR, ACCOUNT = Names.BY_ADMINISTRATOR, Names.BY_OPERATOR, Names.OF_THE_ACCOUNT
 
@@ -38,3 +41,53 @@ def test_names_of_panel_users(cn, sans, source, provisioner, error):
         check_panel_names(None, cn, sans, source, provisioner)
 
     assert e.value.reason.name == error
+
+
+@pytest.mark.parametrize("sans, refused", [
+    # the certificate would sign in as the second one, because DNS names come first there
+    (["email:ben@example.com", "dns:Anna"], True),
+    (["dns:ben", "email:anna@example.com"], True),
+    (["dns:anna", "dns:anna.example.com"], True),
+    # the one that it's for
+    (["dns:anna", "email:ben@example.com"], False),
+    (["dns:anna", "dns:Anna"], False),
+    (["email:ben@example.com", "dns:ben"], False)])
+def test_an_invitation_to_the_panel_has_no_other_panel_users_name(monkeypatch, sans, refused):
+    async def not_reserved(*_):
+        return False
+
+    class Session:
+        commits = 0
+
+        def commit(self):
+            self.commits += 1
+
+    monkeypatch.setattr(invitation_logic, "is_reserved", not_reserved)
+    monkeypatch.setattr(invitation_logic, "lock", lambda *_: None)
+    session = Session()
+
+    def refusal(check) -> str | None:
+        try:
+            check()
+        except TinyPKIError as e:
+            return e.reason.name
+
+    expected = "PANEL_NAME_OF_ANOTHER" if refused else None
+    invitation = TinyInvitation(subject_alt_names=sans, grants_role=AdminRole.OPERATOR)
+    assert refusal(lambda: asyncio.run(check_invitation_names(None, None, sans, AdminRole.OPERATOR, ADMIN, "tinypki"))) == expected
+    # again when the certificate is issued, and the lock is given back
+    assert refusal(lambda: check_not_panel_user(session, invitation, "tinypki")) == expected and session.commits == 1
+
+
+@pytest.mark.parametrize("grants_role, name, found", [
+    (None, "ben@example.com", True), (None, "ben", True),
+    (AdminRole.OPERATOR, "ben@example.com", False), (AdminRole.OPERATOR, "ben", True)])
+def test_names_of_certificates_that_are_being_issued(grants_role, name, found):
+    class Session:
+        def exec(self, _query):
+            return self
+
+        def all(self) -> list:
+            return [TinyInvitation(subject_alt_names=["email:ben@example.com", "dns:ben"], grants_role=grants_role)]
+
+    assert admins.being_issued(Session(), [name], admins.datetime.now()) is found

@@ -1083,6 +1083,10 @@ asyncio.run(main())
         check(code_of(self.admin("PUT", "admins/tinyadmin/role", 400, role="OPERATOR")) == "LAST_ADMIN", "last administrator")
         inv = self.invite("operators", **named("olga"))
         check(inv["grants_role"] == "OPERATOR", f"{inv}")
+        # the certificate would sign in as the administrator
+        check(code_of(self.invite("operators", expect=409, subject_mode="DEFAULT", req_default={
+            "subject_common_name": "", "subject_alt_names": ["email:olga@e2e.test", "dns:tinyadmin"]})) == "PANEL_NAME_OF_ANOTHER",
+            "an administrator's name after the operator's")
 
         # a name can't become an operator's while an ordinary certificate with it is being issued
         def set_status(status: str) -> None:
