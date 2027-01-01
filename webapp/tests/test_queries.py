@@ -5,6 +5,7 @@ from sqlalchemy.dialects import postgresql
 from app.dbmodels.tinypki import InvitationStatus
 from app.internal.exc import TinyPKIError, TinyPKIErrorReason
 from app.internal.provisioner_store import decrypt_provisioner, encrypt_provisioner
+from app.internal.x509_list_query import common_list_x509_certificates, search_term, serial_numbers
 from app.routers.api_invitations import ShownStatus, route_api_list_invitations
 
 
@@ -17,6 +18,9 @@ class RecordingSession:
 
     def all(self) -> list:
         return []
+
+    def one(self) -> int:
+        return 0
 
 
 def test_invitations_of_a_subject():
@@ -59,3 +63,22 @@ def test_ids_and_serial_numbers_of_invitations(search, condition):
     session = RecordingSession()
     route_api_list_invitations(before_id=None, subject=None, search=search, status=[], blueprint=[], session=session)
     assert condition in session.sql if condition else "tinyinvitation.id =" not in session.sql
+
+
+def test_search_of_certificates():
+    session = RecordingSession()
+    common_list_x509_certificates(session, " Jan_50%' ", None, None)
+    # literally, and as a value
+    assert session.sql.count("Jan/_50/%%''") == 2 and session.sql.count("ESCAPE '/'") == 2
+
+
+def test_unusual_searches():
+    assert search_term(None) == search_term("  ") == ""
+    assert serial_numbers("f" * 40) == ["f" * 40, str(16 ** 40 - 1)]
+    # Python refuses to convert it
+    assert serial_numbers("f" * 5000) == ["f" * 5000]
+
+    with pytest.raises(TinyPKIError) as e:
+        search_term("a\0")
+
+    assert e.value.status_code == 422

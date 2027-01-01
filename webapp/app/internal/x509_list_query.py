@@ -49,7 +49,7 @@ def common_list_x509_certificates(session: Session, search: Optional[str], page_
     certificates issued since from the next ones, so that these don't shift.
     """
     page_no = page_no or 1
-    conditions = _search_conditions((search or "").strip())
+    conditions = _search_conditions(search_term(search))
 
     if statuses:
         now = utc_now()
@@ -87,19 +87,30 @@ def _read_cursor(cursor: str) -> datetime:
     return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
 
 
+def search_term(search: Optional[str]) -> str:
+    """What to look for, or an empty string."""
+    if search and "\0" in search:
+        # PostgreSQL has no text with it
+        raise TinyPKIError(422, TinyPKIErrorReason.INVALID_REQUEST, "search: can't contain a NUL character.")
+
+    return (search or "").strip()
+
+
 def serial_numbers(search: str) -> list[str]:
-    """The serial numbers that somebody may mean: decimal, as the panel shows them, or hexadecimal."""
-    return [search, str(int(search, 16))] if re.fullmatch(r"[0-9a-fA-F]+", search) else [search]
+    """
+    The serial numbers that somebody may mean: decimal, as the panel shows them, or hexadecimal. They have up to 40 hexadecimal digits,
+    and Python refuses to convert thousands.
+    """
+    return [search, str(int(search, 16))] if re.fullmatch(r"[0-9a-fA-F]{1,64}", search) else [search]
 
 
 def _search_conditions(search: str) -> list:
     if not search:
         return []
 
-    pattern = f"%{search}%"
     found = [
-        col(Certificate.subject_name).ilike(pattern),
-        func.array_to_string(Certificate.subject_alt_names, " ").ilike(pattern),
+        col(Certificate.subject_name).icontains(search, autoescape=True),
+        func.array_to_string(Certificate.subject_alt_names, " ").icontains(search, autoescape=True),
         col(Certificate.serial_no).in_(serial_numbers(search)),
         col(Certificate.fingerprint_sha256) == search,
     ]

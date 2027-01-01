@@ -21,7 +21,7 @@ from ..internal.messages import email_configured, sms_configured
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.san_utils import common_name_of
 from ..internal.util import utc_now
-from ..internal.x509_list_query import serial_numbers
+from ..internal.x509_list_query import search_term, serial_numbers
 from ..internal.validators import DNSNameStr, Duration, EmailStr, NonEmptyStr, PhoneNumber, SubjectAltName
 
 router = APIRouter()
@@ -245,7 +245,7 @@ def route_api_list_invitations(
             literal(subject) == any_(col(TinyInvitation.subject_alt_names)),
         ))
 
-    if term := (search or "").strip():
+    if term := search_term(search):
         query = query.where(or_(
             *(column.icontains(term, autoescape=True) for column in (
                 col(TinyInvitation.subject_common_name), func.array_to_string(TinyInvitation.subject_alt_names, " "),
