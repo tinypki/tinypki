@@ -39,6 +39,10 @@ Only services that speak HTTP can be published, WebSocket included. SSH, RDP and
 After a few seconds it's available. If not, "Not published" in the list says why, and otherwise
 `docker compose logs gateway`.
 
+**"Check the connection"** in the list tries it when you press the button, and never by itself: whether the hostname is in DNS, whether its
+port answers with a valid certificate, and whether the internal address answers a request. TinyPKI does this from its own container,
+`webapp`. If you gave `gateway` a network of its own, as below, `webapp` can't see the services there, and the result says so.
+
 > [!IMPORTANT]
 > The service has to be reachable **only** through Caddy. Whoever can connect to its internal address directly needs no
 > certificate, and can claim to be anybody in the headers below. Use a firewall, or a Docker network.

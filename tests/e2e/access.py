@@ -624,6 +624,20 @@ asyncio.run(main())
             headers = site.request("GET", "/", cert=self.adm)[2]
             check(headers.get("Strict-Transport-Security") == expected, f"HSTS of {site.base}: {headers}")
 
+    def diagnosis(self) -> None:
+        def results(service: str) -> dict[str, tuple[str, str]]:
+            checks = self.admin("POST", f"services/{urllib.parse.quote(service, safe='')}/diagnosis")["checks"]
+            return {c["name"]: (c["result"], c["message"]) for c in checks}
+
+        found = results("Grafana / main")
+        check(found["Settings"][0] == "OK" and found["Internal address"] == ("OK", "The service answers with the status 200."), f"{found}")
+        # its container is only in webapp's network here; the name is only in the tests' own list of hosts
+        self.admin("POST", "services", 201, name="broken", hostname="broken.e2e.test", upstream="http://no-such-host.invalid", enabled=False)
+        found = results("broken")
+        check({k: v[0] for k, v in found.items()} == {"Settings": "FAILED", "DNS": "FAILED", "Internal address": "UNKNOWN"}, f"{found}")
+        self.admin("DELETE", "services/broken", 204)
+        self.admin("POST", "services/missing/diagnosis", 404)
+
     def access_views(self) -> None:
         """What the panel says about the access that was just tried. The service is for the groups staff and github."""
         def serials(holders: dict, change: str | None = None) -> set[str]:
@@ -692,6 +706,7 @@ asyncio.run(main())
         self.admin("DELETE", "access-groups/address", 204)
         check(self.access_of(self.janusz, self.grazyna, self.adm, self.ann_cert, self.zoe_cert, self.partner) == [200, 200, 403, 200, 403, 403], "groups")
         self.access_views()
+        self.diagnosis()
         self.allow(groups=["sales", "not-both"], collaborators=["partner@staff.test"])
         check(self.access_of(self.janusz, self.partner) == [403, 403], "a provisioner that isn't trusted, whatever the name")
         self.allow(groups=["sales", "not-both"], provisioners=["partners"])

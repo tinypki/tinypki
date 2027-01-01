@@ -2,7 +2,7 @@ import {keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClien
 
 import {request} from "./client";
 import type {
-    AccessGroup, AccessRule, Account, Admin, Authority, Blueprint, BlueprintSettings, CertificateDetails, CertificateList, CreatedInvitation, CRLStatus, GroupPreview, Holders,
+    AccessGroup, AccessRule, Account, Admin, Authority, Blueprint, BlueprintSettings, CertificateDetails, CertificateList, CreatedInvitation, CRLStatus, DiagnosisCheck, GroupPreview, Holders,
     ExpiryWebhook,
     IdentityProvider, IdentityProviderSettings, IdentityProviderTest, IdentityProviderUsage, IndexStatus, Invitation, InvitationCreate,
     InvitationOptions, Me, NamePolicy, NamePolicyResponse, PanelRole, Person, Provisioner, ProvisionerCreate, ProvisionerUpdate,
@@ -211,6 +211,12 @@ export const useHolders = (kind: "service" | "group", name: string) => useQuery(
     queryKey: ["holders", kind, name],
     queryFn: () => request<Holders>("GET", kind === "service" ? `/api/services/${enc(name)}/access` : `/api/access-groups/${enc(name)}/members`),
     gcTime: 0,
+});
+
+/** Connects to the service, so only when somebody asks for it. */
+export const useDiagnoseService = () => useMutation({
+    mutationFn: async (name: string) =>
+        (await request<{ checks: DiagnosisCheck[] }>("POST", `/api/services/${enc(name)}/diagnosis`)).checks,
 });
 
 /** They change nothing. */
