@@ -33,10 +33,10 @@ declare global {
 /*
  * tinypki-csr library: client-side CSR and PKCS#12 generator
  *
- * Source code: https://github.com/tinypki/tinypki-csr/releases/tag/v3.2.0
- * Build attestation: https://github.com/tinypki/tinypki-csr/attestations/89465714
+ * Source code: https://github.com/tinypki/tinypki-csr/releases/tag/v3.2.1
+ * Build attestation: https://github.com/tinypki/tinypki-csr/attestations/89915578
  */
-const LIBRARY_URL = "/vendor/tinypki-csr/v3.2.0/tinypki-csr.js";
+const LIBRARY_URL = "/vendor/tinypki-csr/v3.2.1/tinypki-csr.js";
 // two hashes, one for LF line endings and the other for CRLF
 const LIBRARY_INTEGRITY = "sha256-xlho2lelFTeZ4cHWrK0vlDXe52riEpaQjGcMlPX1Mno= "
     + "sha256-1Gx5NPeQOAbE3kJyjZAiC9aGUGOp4SEsN9UQZyfUZq0=";
