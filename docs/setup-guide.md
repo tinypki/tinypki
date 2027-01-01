@@ -838,7 +838,7 @@ only unique within one provider.
 
 | To stop | |
 |---|---|
-| one person | Block the account: revokes its certificates and prevents new ones |
+| one person | Block the account: revokes its certificates and prevents new ones. Revoking a certificate alone isn't enough if a blueprint is available to them without an invitation: they can sign in and get another one. That's why the panel offers to block the account, too, when you revoke a certificate that somebody signed in for |
 | new certificates without an invitation | Turn off "Available without an invitation" in the blueprint |
 | everything through a provider | Delete the provider. Its blueprints then only work with invitations, and pending invitations that require signing in with it are deleted. You choose whether to revoke the certificates its users have; otherwise they work until they expire |
 

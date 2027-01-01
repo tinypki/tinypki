@@ -1170,6 +1170,25 @@ asyncio.run(main())
         check(serial_of(self.eve[0]) in next(a for a in self.admin("GET", "accounts")["accounts"]
                                              if a["username"] == "eve")["valid_certificates"], "others keep theirs")
 
+        # revoking one certificate, together with the account that got it
+        pia, browser = gh_user(50, "pia", "staff"), Browser(self.https)
+        browser.sign_in(pia, "GitHub")
+        first, second = (browser.collect(self.workdir, f"pia{n}", "/CN=pia", "email:pia@e2e.test", blueprint="members") for n in (1, 2))
+        shown = self.admin("GET", f"x509/certs/{serial_of(first[0])}", cert=self.olga)["account"]
+        check((shown["name"], shown["provider_name"], shown["blocked"]) == ("pia", "GitHub", False), f"{shown}")
+        self.admin("POST", "x509/revoke", serial_no=serial_of(first[0]), reason="superseded")
+        browser.sign_in(pia, "GitHub")
+        check(browser.redeem("GET", "session")["offers"][0]["problem"] is None, "only revoked: another one is possible")
+        check(self.admin("GET", "accounts?search=pia@")["accounts"][0]["valid_certificates"] == [serial_of(second[0])], "the other one")
+        # also one that is revoked already
+        both = {"serial_no": serial_of(first[0]), "reason": "superseded", "block_account": True}
+        self.admin("POST", "x509/revoke", cert=self.olga, **both)
+        account = self.admin("GET", "accounts?search=pia@")["accounts"][0]
+        check((account["blocked"], account["valid_certificates"]) == (True, []), f"{account}")
+        check("any more" in Browser(self.https).sign_in(pia, "GitHub")["error"], "blocked")
+        check("no account" in self.admin("POST", "x509/revoke", 400, **{**both, "serial_no": serial_of(self.adm[0])})["error"]["message"],
+              "a certificate without an account")
+
         self.admin("PUT", "admins/olga/role", 204, role="ADMIN")
         self.admin("GET", "admins", cert=self.olga)
         self.admin("PUT", "admins/olga/role", 204, role="OPERATOR")

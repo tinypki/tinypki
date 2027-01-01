@@ -143,8 +143,8 @@ function useApiMutation<Variables, Result>(run: (variables: Variables) => Promis
 }
 
 export const useRevokeCertificate = () => useApiMutation(
-    (body: { serial_no: string; reason: string }) => request("POST", "/api/x509/revoke", body),
-    ["certificate", "certificates", "admins", "accounts"],
+    (body: { serial_no: string; reason: string; block_account: boolean }) => request("POST", "/api/x509/revoke", body),
+    ["certificate", "certificates", "admins", "accounts", "invitations"],
 );
 
 export const useCreateInvitation = () => useApiMutation(

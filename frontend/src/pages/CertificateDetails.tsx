@@ -1,10 +1,10 @@
 import {ArrowLeftOutlined, StopOutlined} from "@ant-design/icons";
-import {Alert, App, Button, Card, Descriptions, Flex, Form, Select, Skeleton, Typography} from "antd";
+import {Alert, App, Button, Card, Checkbox, Descriptions, Flex, Form, Select, Skeleton, Typography} from "antd";
 import {useState} from "react";
 import {Link, useParams} from "react-router";
 
 import {useCertificate, useMe, useRevokeCertificate} from "../api/queries";
-import type {Certificate, CertificateDetails as Details} from "../api/types";
+import type {CertificateDetails as Details} from "../api/types";
 import {CertificateDownloads, Contents, DESCRIPTIONS_PROPS, Mono} from "../components/CertificateContents";
 import {ConfirmModal} from "../components/ConfirmModal";
 import {Page, QueryError} from "../components/Page";
@@ -26,10 +26,12 @@ const REASONS = [
     {value: "aACompromise", label: "AA compromise"},
 ];
 
-function RevokeModal({cert, open, onClose}: { cert: Certificate; open: boolean; onClose: () => void }) {
+function RevokeModal({cert, open, onClose}: { cert: Details; open: boolean; onClose: () => void }) {
     const {message} = App.useApp();
     const revoke = useRevokeCertificate();
     const [reason, setReason] = useState(REASONS[0].value);
+    const [blockAccount, setBlockAccount] = useState(false);
+    const account = cert.account?.blocked ? null : cert.account;
 
     return (
         <ConfirmModal
@@ -39,16 +41,26 @@ function RevokeModal({cert, open, onClose}: { cert: Certificate; open: boolean; 
             expected={cert.serial_no}
             onClose={onClose}
             onConfirm={async () => {
-                await revoke.mutateAsync({serial_no: cert.serial_no, reason});
-                message.success("Certificate revoked");
+                await revoke.mutateAsync({serial_no: cert.serial_no, reason, block_account: !!account && blockAccount});
+                message.success(account && blockAccount ? "Certificate revoked and account blocked" : "Certificate revoked");
             }}
         >
             <Typography.Paragraph>
-                Revocation can't be undone. Services learn about it from the certificate revocation list.
+                Revocation can't be undone. It ends access to this panel at once and to the services published here within
+                seconds. Other programs learn about it from the certificate revocation list.
             </Typography.Paragraph>
             <Form.Item label="Reason" htmlFor="revocation-reason">
                 <Select id="revocation-reason" value={reason} onChange={setReason} options={REASONS}/>
             </Form.Item>
+            {account && (
+                <Form.Item extra={blockAccount
+                    ? "All of its other certificates are revoked, too, and it can't get new ones until you unblock it."
+                    : "Otherwise its owner can sign in and get another certificate, if a blueprint is available to them without an invitation."}>
+                    <Checkbox checked={blockAccount} onChange={(e) => setBlockAccount(e.target.checked)}>
+                        Also block the {account.provider_name} account {account.name}
+                    </Checkbox>
+                </Form.Item>
+            )}
         </ConfirmModal>
     );
 }

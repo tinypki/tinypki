@@ -7,10 +7,10 @@ from sqlmodel import Session, select, col
 from .admins import is_panel_certificate
 from .util import utc_now
 from .exc import NoDefaultProvisioner, RevokeReqStalledError, TinyPKIError, TinyPKIErrorReason
-from .self_service import account_certificates
+from .self_service import account_certificates, cancel_pending
 from .x509_revoke import common_revoke
 from ..dbmodels.index import Certificate
-from ..dbmodels.tinypki import InvitationStatus, TinyInvitation
+from ..dbmodels.tinypki import Account, InvitationStatus, TinyInvitation
 from ..middleware import app_logger
 from ..stepapi.revoke import CertAlreadyRevokedError, RevocationReason
 
@@ -54,10 +54,15 @@ async def revoke_account_certificates(session: Session, account_ids: list[int], 
 
     ordinary, panel = split_by_panel_access(session, account_ids)
     serials = ordinary if except_panel_users else ordinary + panel
+    await revoke_all(session, serials, RevocationReason.affiliationChanged)
+    return serials
 
+
+async def revoke_all(session: Session, serials: list[str], reason: RevocationReason) -> None:
+    """Stops at the first error; may be repeated then."""
     for serial_no in serials:
         try:
-            await common_revoke(session, serial_no, RevocationReason.affiliationChanged)
+            await common_revoke(session, serial_no, reason)
         except CertAlreadyRevokedError:
             pass
         except NoDefaultProvisioner:
@@ -67,7 +72,25 @@ async def revoke_account_certificates(session: Session, account_ids: list[int], 
         except TinyPKIError:
             raise
         except (RuntimeError, httpx.HTTPError) as e:
-            app_logger.exception("Unable to revoke an account's certificate", serial_no=serial_no, exc_info=e)
+            app_logger.exception("Unable to revoke a certificate", serial_no=serial_no, exc_info=e)
             raise TinyPKIError(502, TinyPKIErrorReason.REVOKE_GENERIC_ERR)
 
-    return serials
+
+def check_may_block(session: Session, account_id: int, *, operator: bool) -> None:
+    """Blocking an account revokes its certificates, and operators can't revoke the ones of panel users."""
+    if operator and split_by_panel_access(session, [account_id])[1]:
+        raise TinyPKIError(403, TinyPKIErrorReason.PANEL_USER_PROTECTED)
+
+
+async def prevent_new_certificates(session: Session, account: Account) -> None:
+    """Blocks the account. The certificates it has stay valid until they are revoked, which has to come after this."""
+    account_id = account.id
+
+    def block() -> None:
+        account.blocked = True
+        session.add(account)
+        session.commit()
+        cancel_pending(session, account_id)
+
+    # in a thread, because it waits while a request to the portal has the account locked
+    await asyncio.to_thread(block)

@@ -1,4 +1,3 @@
-import asyncio
 from datetime import datetime
 from typing import Annotated, Optional
 
@@ -10,12 +9,12 @@ from ..dbmodels.tinypki import Account
 from ..dependencies import get_session
 from ..internal.access import is_operator, operator_access
 from ..internal.audit import audit
-from ..internal.account_revocation import REVOCATION_ERRORS, revoke_account_certificates
-from ..internal.admins import is_panel_certificate
+from ..internal.account_revocation import (REVOCATION_ERRORS, check_may_block, prevent_new_certificates,
+                                           revoke_account_certificates)
 from ..internal.api_examples import ISSUED_AT, SERIAL_NO, errors
 from ..internal.util import utc_now
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
-from ..internal.self_service import account_certificates, cancel_pending
+from ..internal.self_service import account_certificates
 
 router = APIRouter()
 
@@ -90,21 +89,9 @@ async def route_api_block_account(account_id: AccountId, request: Request, sessi
     stays blocked and the request can be repeated. Operators can't block accounts that have certificates of panel users.
     """
     account = _get_account(session, account_id)
-    certificates = account_certificates(session, [account_id], utc_now())[account_id]
-
-    if is_operator(request) and any(is_panel_certificate(session, c) for c in certificates):
-        raise TinyPKIError(403, TinyPKIErrorReason.PANEL_USER_PROTECTED)
-
-    def block() -> None:
-        account.blocked = True
-        session.add(account)
-        session.commit()
-        cancel_pending(session, account_id)
-
-    # First, so that no certificate is issued after the existing ones have been looked up. In a thread, because it waits while
-    # a request to the portal has the account locked.
-    await asyncio.to_thread(block)
-
+    check_may_block(session, account_id, operator=is_operator(request))
+    # first, so that no certificate is issued after the existing ones have been looked up
+    await prevent_new_certificates(session, account)
     serials = await revoke_account_certificates(session, [account_id])
     audit("Account blocked", account_id=account_id, revoked_certificates=serials,
           by=request.state.auth_client_cert["identity"])
