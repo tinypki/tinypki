@@ -13,7 +13,7 @@ from typing import Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlmodel import Session, func, or_, select, col
+from sqlmodel import Session, or_, select, col
 
 from .admins import certificates_by_identity, invitation_identities
 from .exc import TinyPKIError, TinyPKIErrorReason
@@ -164,14 +164,6 @@ class SelfService(BaseModel):
             raise TinyPKIError(400, TinyPKIErrorReason.NOT_ELIGIBLE, "Your account's data can't be used in a certificate: \"*\".")
 
         return cn, sans
-
-
-def lock(session: Session, what: str) -> None:
-    """
-    Other requests that lock the same wait until this one's transaction ends. Needed where something is looked up first and
-    then stored depending on what was found: requests are handled in several threads, also between the two.
-    """
-    session.exec(select(func.pg_advisory_xact_lock(func.hashtextextended(what, 0))))
 
 
 def find_account(session: Session, profile: Profile) -> Optional[Account]:

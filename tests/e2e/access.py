@@ -1085,6 +1085,39 @@ asyncio.run(main())
             check(code_of(revoke(protected, self.olga, 403)) == "PANEL_USER_PROTECTED", "panel user's certificate")
         revoke(fay, self.olga)
 
+    @step("panel users have a certificate for services, too")
+    def panel_users_as_collaborators(self) -> None:
+        uma = {"subject_mode": "DEFAULT", "req_default": {"subject_common_name": "", "subject_alt_names": ["email:uma@e2e.test"]}}
+        code = self.invite("operators", **uma)["redeem_code"]
+        panel = redeem_client_side(self.https, self.workdir, code, "uma-panel", "/", "email:uma@e2e.test")
+        settings = {**self.blueprint, "provisioner_name": "collaborators", "subject_mode": "SIMPLE_EMAIL", "available_to_operators": True}
+        by_account = {**self.members, "max_certificates": 1}
+        self.admin("POST", "blueprints", 201, name="for-services", **settings, self_service=by_account)
+        check(code_of(self.invite("guests", expect=400, **to_email("uma@e2e.test"))) == "NAME_IS_ADMIN", "it would sign in to the panel")
+        check(code_of(self.invite("for-services", self.olga, 403, **to_email("uma@e2e.test"))) == "PANEL_USER_PROTECTED", "by an operator")
+        code = self.invite("for-services", **to_email("uma@e2e.test"))["redeem_code"]
+        invited = redeem_client_side(self.https, self.workdir, code, "uma-invited", "/CN=uma@e2e.test", "email:uma@e2e.test")
+
+        browser = Browser(self.https)
+        offers = {o["blueprint"]: o["problem"] for o in browser.sign_in(gh_user(51, "uma", "staff"), "GitHub")["offers"]}
+        check(offers["for-services"] is None, f"{offers}")
+        check(code_of(browser.redeem("POST", "start", 400, blueprint="members")) == "NAME_IS_ADMIN", "self-service with another provisioner")
+        own = browser.collect(self.workdir, "uma-own", "/CN=uma", "email:uma@e2e.test", blueprint="for-services")
+        check([self.https.json("GET", "/api/me", cert=c)["role"] for c in (panel, invited, own)] == ["OPERATOR", None, None], "only one is for the panel")
+        # a username isn't confirmed
+        other = Browser(self.https)
+        other.sign_in({**gh_user(52, "olga", "staff"), "emails": [{"email": "o52@e2e.test", "primary": True, "verified": True}]}, "GitHub")
+        check(code_of(other.redeem("POST", "start", 400, blueprint="for-services")) == "NAME_IS_ADMIN", "a panel user's name as a username")
+
+        check(code_of(self.admin("PUT", "provisioners/collaborators/sign-in", 409, allowed=True)) == "ADMIN_NAME_HAS_CERTIFICATES",
+              "these would sign in to the panel then")
+        self.admin("PUT", "blueprints/for-services", **settings)
+        account = self.admin("GET", "accounts?search=uma@")["accounts"][0]["id"]
+        self.admin("POST", f"accounts/{account}/block", 403, self.olga)
+        self.admin("POST", f"accounts/{account}/block", 204)
+        self.admin("POST", "x509/revoke", serial_no=serial_of(invited[0]), reason="superseded")
+        self.admin("DELETE", "admins/uma@e2e.test", 204)
+
     @step("webhooks about certificates that expire soon, and expiry dates apart from each other")
     def expiry(self) -> None:
         mock = Http(MOCK_URL, self.https.cafile)

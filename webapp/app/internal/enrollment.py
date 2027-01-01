@@ -23,11 +23,11 @@ from .audit import audit
 from .exc import TinyPKIError, TinyPKIErrorReason
 from .features import check_enrollment_enabled, check_kind_enabled
 from .identity import IdentityError, Profile, authorization_request, fetch_user_data, map_profile
-from .invitation_logic import add_invitation, prepare_invitation
+from .invitation_logic import Names, add_invitation, prepare_invitation
 from .messages import send_code
-from .self_service import (SelfService, availability, cancel_pending, check_available, check_not_blocked, find_account, lock,
+from .self_service import (SelfService, availability, cancel_pending, check_available, check_not_blocked, find_account,
                            lock_account, save_account)
-from .util import utc_now
+from .util import lock, utc_now
 from ..config import LOG_NAME, REQUIRE_CODE, derive_key
 from ..dbmodels.tinypki import (Account, Enrollment, EnrollmentKind, IdentityProvider, InvitationStatus, TinyBlueprint,
                                 TinyInvitation, VerificationCode)
@@ -576,7 +576,7 @@ async def complete_self_service(session: Session, enrollment: Enrollment, bluepr
     check_available(session, find_account(session, profile), blueprint.name, settings, sans, utc_now())
     account_id = save_account(session, profile, _provider_of(enrollment), utc_now()).id
 
-    invitation, _ = await prepare_invitation(session, blueprint, cn, sans, validity=SELF_SERVICE_VALIDITY)
+    invitation, _ = await prepare_invitation(session, blueprint, cn, sans, Names.OF_THE_ACCOUNT, validity=SELF_SERVICE_VALIDITY)
     invitation.status = InvitationStatus.OPENED
     invitation.account_id = account_id
     invitation.self_service = True

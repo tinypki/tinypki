@@ -559,7 +559,10 @@ Who becomes a panel user depends on the blueprint's setting "Access to this pane
 it: the invitation's identity (its first DNS or e-mail SAN) can sign in. Everyone invited with any
 other blueprint is a regular user, so create at least one more blueprint for them, and one with the role "Operator" if you
 need it. Changing this setting of a blueprint applies to new invitations only. Somebody who already has the other role can't
-be invited; change their role instead. Regular invitations can't use a panel user's identity. A name that isn't
+be invited; change their role instead. Panel users can have another certificate, for [services](services.md), with a blueprint
+whose provisioner isn't allowed for signing in, such as [`collaborators`](#a-provisioner-for-people): invited by an administrator, not by an
+operator, or on their own, with an e-mail address that their account has confirmed. It doesn't let them in to the panel. Blueprints with a provisioner
+that is allowed for signing in can't use a panel user's identity. A name that isn't
 a panel user's yet can't be invited as one while valid certificates with that name exist (from a provisioner
 allowed for signing in): they would become administrator certificates at once. Revoke them first.
 
@@ -807,7 +810,8 @@ A blueprint that is "Available without an invitation" gives certificates to coll
     `@` or spaces, get no certificate.
   * The **common name** is only shown, for example when the browser asks which certificate to use, and gives access to nothing of
     TinyPKI's. Other programs may look at it. Without one, it's the first alternative name.
-* A name can't be used if it's reserved or a panel user's. An alternative name can't be used either while a valid certificate or a pending
+* A name can't be used if it's reserved, or a panel user's, except for the e-mail address of a [panel user](#panel-users) in a blueprint
+  whose provisioner isn't allowed for signing in. An alternative name can't be used either while a valid certificate or a pending
   invitation of somebody else has it. The common name may be the same: nobody verifies it. Whoever was invited before, without signing in,
   can change to this way at any time: a certificate or an invitation that doesn't belong to an account doesn't stand in the way of
   an e-mail address that the account has confirmed. Both certificates work until they expire or are revoked.

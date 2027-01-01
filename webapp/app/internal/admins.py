@@ -1,15 +1,20 @@
 """Users of the panel (administrators and operators): identities matched against client certificates."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Iterable, Optional
 
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from sqlalchemy import true
-from sqlmodel import Session, select, col
+from sqlmodel import Session, and_, or_, select, col
 
 from .exc import TinyPKIError, TinyPKIErrorReason
+from .util import lock
 from ..dbmodels.index import Certificate, Revocation
 from ..dbmodels.tinypki import AdminRole, InvitationStatus, TinyAdmin, TinyInvitation, TinyJWKProvisioner
+
+
+# An invitation may expire while its certificate is being issued, which never takes this long
+ISSUING_TIME = timedelta(minutes=5)
 
 
 def normalize_identity(identity: str) -> str:
@@ -228,6 +233,22 @@ def admin_certificates(session: Session, identity: str, now: datetime) -> list[C
     return certificates_by_identity(session, [identity], now)[normalize_identity(identity)]
 
 
+def being_issued(session: Session, identities: Iterable[str], now: datetime) -> bool:
+    """
+    Whether a certificate with one of the names that gives no access to the panel is being issued at this moment, or was a moment ago
+    and isn't in the index yet.
+    """
+    under_way = session.exec(select(TinyInvitation).where(
+        col(TinyInvitation.grants_role).is_(None),
+        or_(col(TinyInvitation.status) == InvitationStatus.LOCKED,
+            and_(col(TinyInvitation.status) == InvitationStatus.ISSUED,
+                 col(TinyInvitation.serial_no).not_in(
+                     select(Certificate.serial_no).where(col(Certificate.provisioner_name).is_not(None))))),
+        TinyInvitation.expires_at > now - ISSUING_TIME)).all()
+
+    return any(set(identities) & set(invitation_identities(i.subject_alt_names)) for i in under_way)
+
+
 def list_serials(certificates: Iterable[Certificate]) -> str:
     """For error messages."""
     serials = list(dict.fromkeys(c.serial_no for c in certificates))
@@ -260,14 +281,32 @@ def set_sign_in(session: Session, provisioner: TinyJWKProvisioner, allowed: bool
 
     if not allowed:
         check_not_last_sign_in_provisioner(session, provisioner.name, now)
-    elif existing := administrators_certificates(session, provisioner.name, now):
-        raise TinyPKIError(409, TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES,
-                           "Valid certificates with names of administrators were issued through this provisioner and "
-                           f"would become administrator certificates. Revoke them first. {list_serials(existing)}")
+    else:
+        # until the commit, no certificate with a panel user's name can get past invitation_logic.py's check_not_panel_user()
+        lock(session, "names")
+
+        try:
+            _check_no_administrators(session, provisioner.name, now)
+        except TinyPKIError:
+            # gives the lock back at once
+            session.rollback()
+            raise
 
     provisioner.allows_sign_in = allowed
     session.add(provisioner)
     session.commit()
+
+
+def _check_no_administrators(session: Session, provisioner: str, now: datetime) -> None:
+    # this has to be looked up first: one that gets into the index in the meantime is found below
+    if being_issued(session, [a.identity for a in list_admins(session)], now):
+        raise TinyPKIError(409, TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES,
+                           "A certificate with a panel user's name is being issued at the moment. Try again in a few seconds.")
+
+    if existing := administrators_certificates(session, provisioner, now):
+        raise TinyPKIError(409, TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES,
+                           "Valid certificates with names of administrators were issued through this provisioner and "
+                           f"would become administrator certificates. Revoke them first. {list_serials(existing)}")
 
 
 def check_step_admin_name(session: Session, subject: str, provisioner: str, now: datetime) -> None:

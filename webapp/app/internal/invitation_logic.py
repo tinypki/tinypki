@@ -1,4 +1,5 @@
 import datetime
+from enum import Enum
 from typing import Optional
 
 import psycopg2
@@ -6,29 +7,52 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, and_, or_, select, col
 
-from ..dbmodels.index import Certificate
-from ..dbmodels.tinypki import AdminRole, TinyInvitation, TinyBlueprint, InvitationStatus
-from ..internal.admins import admin_certificates, invitation_identities, invitation_names, find_admin, add_admin, \
+from ..dbmodels.tinypki import AdminRole, TinyAdmin, TinyInvitation, TinyBlueprint, InvitationStatus
+from ..internal.admins import admin_certificates, being_issued, invitation_identities, invitation_names, find_admin, add_admin, \
     forget_unused_admin, list_serials, sign_in_provisioners
 from ..internal.reserved_names import is_reserved
 from ..internal.duration import parse_duration
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.san_utils import MAX_COMMON_NAME, canonical_san
-from ..internal.self_service import lock
 from ..internal.step_ca_config import X509_DEFAULTS
 from ..internal.redeem_helpers import make_redeem_code, hash_redeem_code
-from ..internal.util import make_submit_nonce, utc_now
+from ..internal.util import lock, make_submit_nonce, utc_now
 from ..stepapi.provisioner import get_provisioner_record
 
 
-# An invitation may expire while its certificate is being issued, which never takes this long
-ISSUING_TIME = datetime.timedelta(minutes=5)
+class Names(Enum):
+    """Where the names of an invitation are from, which decides whether they can be a panel user's."""
+    BY_ADMINISTRATOR = "administrator"
+    # could otherwise get a certificate with which services take them for an administrator
+    BY_OPERATOR = "operator"
+    # self-service: an e-mail address is always confirmed, and everything else is the account owner's choice
+    OF_THE_ACCOUNT = "account"
+
+
+def check_panel_names(session: Session, cn: Optional[str], sans: list[str], source: Names, provisioner: str) -> None:
+    """
+    For an invitation that gives no access to the panel. With a certificate of a provisioner that is allowed for signing in, a panel
+    user's name alone would. From another one, panel users can have a certificate for services, like everybody else.
+    """
+    names = invitation_names(cn, sans)
+
+    if provisioner in sign_in_provisioners(session):
+        if find_admin(session, names):
+            raise TinyPKIError(400, TinyPKIErrorReason.NAME_IS_ADMIN)
+    elif source is Names.BY_OPERATOR:
+        if find_admin(session, names):
+            raise TinyPKIError(403, TinyPKIErrorReason.PANEL_USER_PROTECTED)
+    elif source is Names.OF_THE_ACCOUNT:
+        confirmed = invitation_identities([s for s in sans if s.startswith("email:")])
+
+        if find_admin(session, [n for n in names if n not in confirmed]):
+            raise TinyPKIError(400, TinyPKIErrorReason.NAME_IS_ADMIN)
 
 
 async def check_invitation_names(session: Session, cn: Optional[str], sans: list[str],
-                                 grants_role: Optional[AdminRole]) -> list[str]:
+                                 grants_role: Optional[AdminRole], source: Names, provisioner: str) -> list[str]:
     """
-    Refuse reserved names, names of panel users in invitations that aren't to the panel, and invitations to the panel
+    Refuse reserved names, names of panel users where they can't be used (check_panel_names), and invitations to the panel
     without a usable identity. Returns the invitation's identities.
 
     Refuses a CN without a SAN too: Step CA would make a SAN of it, and guess whether it's a host or an e-mail address.
@@ -44,15 +68,24 @@ async def check_invitation_names(session: Session, cn: Optional[str], sans: list
     if grants_role:
         if not identities:
             raise TinyPKIError(400, TinyPKIErrorReason.ADMIN_INVITATION_WITHOUT_IDENTITY)
-    elif find_admin(session, invitation_names(cn, sans)):
-        raise TinyPKIError(400, TinyPKIErrorReason.NAME_IS_ADMIN)
+    else:
+        check_panel_names(session, cn, sans, source, provisioner)
 
     return identities
 
 
-def check_not_panel_user(session: Session, invitation: TinyInvitation) -> None:
+def source_of(session: Session, invitation: TinyInvitation) -> Names:
+    if invitation.self_service:
+        return Names.OF_THE_ACCOUNT
+
+    creator = session.get(TinyAdmin, invitation.created_by) if invitation.created_by else None
+    return Names.BY_ADMINISTRATOR if creator and creator.role is AdminRole.ADMIN else Names.BY_OPERATOR
+
+
+def check_not_panel_user(session: Session, invitation: TinyInvitation, provisioner: str) -> None:
     """
-    The last check before a certificate that gives no access to the panel is issued: whether its name has become a panel user's.
+    The last check before a certificate that gives no access to the panel is issued: whether its name has become a panel user's,
+    or the provisioner has been allowed for signing in (admins.py's set_sign_in() does the same as the following).
 
     The invitation is LOCKED already. Whoever is making the name a panel user's at the same time holds the lock: either they are done
     when this gets it, and are found here, or they get it later, and find the invitation (_check_no_certificates).
@@ -60,14 +93,14 @@ def check_not_panel_user(session: Session, invitation: TinyInvitation) -> None:
     if invitation.grants_role:
         return
 
-    names = invitation_names(invitation.subject_common_name, invitation.subject_alt_names)
     lock(session, "names")
-    is_taken = find_admin(session, names)
-    # gives the lock back
-    session.commit()
 
-    if is_taken:
-        raise TinyPKIError(400, TinyPKIErrorReason.NAME_IS_ADMIN)
+    try:
+        check_panel_names(session, invitation.subject_common_name, invitation.subject_alt_names, source_of(session, invitation),
+                          provisioner)
+    finally:
+        # gives the lock back
+        session.commit()
 
 
 async def prepare_invitation(
@@ -75,6 +108,7 @@ async def prepare_invitation(
         blueprint: TinyBlueprint,
         cn: Optional[str],
         sans: list[str],
+        source: Names,
         *,
         not_after: Optional[str] = None,
         validity: Optional[str] = None,
@@ -91,7 +125,7 @@ async def prepare_invitation(
     not_after = not_after or blueprint.not_after
     # a CSR with the same name twice is refused
     sans = list(dict.fromkeys(canonical_san(san) for san in sans))
-    identities = await check_invitation_names(session, cn, sans, blueprint.grants_role)
+    identities = await check_invitation_names(session, cn, sans, blueprint.grants_role, source, blueprint.provisioner_name)
 
     if blueprint.grants_role:
         if blueprint.provisioner_name not in sign_in_provisioners(session):
@@ -138,15 +172,7 @@ def _check_no_certificates(session: Session, identity: str) -> None:
 
     # Also one that is being issued at this moment, or was a moment ago and isn't in the index yet. This has to be looked up first:
     # one that gets into the index in the meantime is found below
-    under_way = session.exec(select(TinyInvitation).where(
-        col(TinyInvitation.grants_role).is_(None),
-        or_(col(TinyInvitation.status) == InvitationStatus.LOCKED,
-            and_(col(TinyInvitation.status) == InvitationStatus.ISSUED,
-                 col(TinyInvitation.serial_no).not_in(
-                     select(Certificate.serial_no).where(col(Certificate.provisioner_name).is_not(None))))),
-        TinyInvitation.expires_at > now - ISSUING_TIME)).all()
-
-    if any(identity in invitation_identities(i.subject_alt_names) for i in under_way):
+    if being_issued(session, [identity], now):
         raise TinyPKIError(409, TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES,
                            "A certificate with this name is being issued at the moment, and would become an administrator "
                            "certificate. Try again in a few seconds.")

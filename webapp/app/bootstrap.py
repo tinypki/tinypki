@@ -41,7 +41,7 @@ from .internal.crl import crl_idp_urls, crl_url as url_of_crl
 from .internal.duration import shorter_duration, to_go_duration
 from .internal.exc import TinyPKIError, TinyPKIErrorReason
 from .internal.features import DISABLED, Feature, check_any_enabled, check_code_required
-from .internal.invitation_logic import add_invitation, prepare_invitation
+from .internal.invitation_logic import Names, add_invitation, prepare_invitation
 from .internal.key_spec import DEFAULT_KEY_ALGORITHM
 from .internal.messages import email_configured, sms_configured
 from .internal.provisioner_store import save_provisioner, load_provisioner
@@ -424,7 +424,7 @@ async def create_admin_invitation(identity: str, created_by: Optional[str] = Non
                                  f"{', '.join(sorted(names))}.")
 
         invitation, code = await prepare_invitation(
-            session, blueprint, identity, [f"dns:{identity}"],
+            session, blueprint, identity, [f"dns:{identity}"], Names.BY_ADMINISTRATOR,
             not_after=shorter_duration(blueprint.not_after, MAX_ADMIN_VALIDITY))
         invitation.created_by = created_by
         invitation.verify_email = verify_email
