@@ -14,7 +14,7 @@ from ..internal.access import is_operator, operator_access
 from ..internal.audit import audit
 from ..internal.api_examples import REDEEM_CODE, SERIAL_NO, errors, examples
 from ..internal.features import Feature, check_code_required, check_provider_enabled, enabled_providers, needs_any
-from ..internal.invitation_logic import add_invitation, delete_invitation, get_deletable_invitation, prepare_invitation
+from ..internal.invitation_logic import Names, add_invitation, delete_invitation, get_deletable_invitation, prepare_invitation
 from ..internal.messages import email_configured, sms_configured
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.san_utils import common_name_of
@@ -245,10 +245,12 @@ def _check_verification(session: Session, body: InvitationCreateRequest) -> None
     (403, TinyPKIErrorReason.CODE_REQUIRED),
     (400, (TinyPKIErrorReason.INVALID_REQUEST, "Blueprint 'employees' requires subject_mode SIMPLE_EMAIL")),
     (400, TinyPKIErrorReason.NAME_RESERVED),
+    (400, TinyPKIErrorReason.NAME_IS_ADMIN),
     (400, (TinyPKIErrorReason.UNACCEPTABLE_CERT_DURATION,
            f"{TinyPKIErrorReason.UNACCEPTABLE_CERT_DURATION.value} It allows 5m to 8760h.")),
     (400, TinyPKIErrorReason.CHANNEL_NOT_CONFIGURED),
     (403, TinyPKIErrorReason.BLUEPRINT_NOT_FOR_OPERATORS),
+    (403, TinyPKIErrorReason.PANEL_USER_PROTECTED),
     (404, (TinyPKIErrorReason.OBJECT_NOT_FOUND, "Blueprint not found.")),
     (409, TinyPKIErrorReason.PANEL_ROLE_DIFFERS),
     (409, TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES),
@@ -263,7 +265,8 @@ async def api_create_invitation(
     """
     The blueprint decides whether the invitation gives access to the panel. If it does, the invitation's identity (its
     first DNS or e-mail SAN) becomes a user of the panel, and the certificate can sign in to it.
-    The code is returned only once.
+    The code is returned only once. A panel user's name can only be used with a blueprint whose provisioner can't sign in to the panel,
+    and not by operators.
     """
     blueprint = session.get(TinyBlueprint, blueprint_name)
 
@@ -280,7 +283,8 @@ async def api_create_invitation(
                            f"Blueprint '{blueprint_name}' requires subject_mode {blueprint.subject_mode.value}")
 
     cn, sans = body.names()
-    invitation, redeem_code = await prepare_invitation(session, blueprint, cn, sans, not_after=body.not_after,
+    names = Names.BY_OPERATOR if is_operator(request) else Names.BY_ADMINISTRATOR
+    invitation, redeem_code = await prepare_invitation(session, blueprint, cn, sans, names, not_after=body.not_after,
                                                        validity=body.invitation_validity)
     invitation.created_by = request.state.auth_client_cert["identity"]
     invitation.verify_email = body.verify_email

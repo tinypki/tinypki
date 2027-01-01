@@ -49,7 +49,7 @@ class TinyPKIErrorReason(Enum):
     CROSS_SITE_REQUEST = "The request was refused because it comes from another website."
     LAST_ADMIN = "The last administrator can't be removed."
     NAME_RESERVED = "The requested name is reserved (an administrator of Step CA or TinyPKI's own identity)."
-    NAME_IS_ADMIN = "The requested name belongs to a user of the TinyPKI panel. Use a blueprint for panel users instead."
+    NAME_IS_ADMIN = "The requested name belongs to a user of the TinyPKI panel. Use a blueprint for panel users instead, or one whose provisioner can't sign in to the panel."
     NAME_TAKEN = "Somebody else has a certificate or an invitation with this name. Contact the administrator."
     CERTIFICATE_LIMIT = "You have the largest number of valid certificates already. Ask the administrator to revoke one you don't use."
     ACCOUNT_BLOCKED = "This account can't get certificates any more. Contact the administrator."
