@@ -47,6 +47,7 @@ class TinyPKIErrorReason(Enum):
     BLUEPRINT_NOT_FOR_OPERATORS = "Operators can't use this blueprint."
     BLUEPRINT_ARCHIVED = "This blueprint is archived. It can't be used for new invitations."
     PANEL_USER_PROTECTED = "This belongs to a user of the TinyPKI panel, so only an administrator can do it."
+    PANEL_NAME_OF_ANOTHER = "Another alternative name belongs to another panel user, whom the certificate could sign in as. Leave it out."
     PANEL_ROLE_DIFFERS = "This name belongs to a panel user with another role already. Change the user's role instead."
     CROSS_SITE_REQUEST = "The request was refused because it comes from another website."
     LAST_ADMIN = "The last administrator can't be removed."

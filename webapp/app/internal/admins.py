@@ -252,11 +252,11 @@ def under_way(now: datetime) -> ColumnElement[bool]:
 
 def being_issued(session: Session, identities: Iterable[str], now: datetime) -> bool:
     """
-    Whether a certificate with one of the names that gives no access to the panel is being issued at this moment, or was a moment ago
-    and isn't in the index yet.
+    Whether a certificate with one of the names is being issued at this moment, or was a moment ago and isn't in the index yet. Not the
+    one of an invitation to the panel that is for this name, which is meant to sign in with it.
     """
-    found = session.exec(select(TinyInvitation).where(col(TinyInvitation.grants_role).is_(None), under_way(now))).all()
-    return any(set(identities) & set(invitation_identities(i.subject_alt_names)) for i in found)
+    found = session.exec(select(TinyInvitation).where(under_way(now))).all()
+    return any(set(identities) & set(invitation_identities(i.subject_alt_names)[1 if i.grants_role else 0:]) for i in found)
 
 
 def list_serials(certificates: Iterable[Certificate]) -> str:
