@@ -410,18 +410,18 @@ The images are built by [the project's GitHub workflow](../.github/workflows/ci.
 of them comes from: the repository, the commit and the workflow. To check it with the [GitHub CLI](https://cli.github.com):
 
 ```
-gh attestation verify oci://ghcr.io/tinypki/tinypki:5.4.0 --repo tinypki/tinypki
+gh attestation verify oci://ghcr.io/tinypki/tinypki:5.4.1 --repo tinypki/tinypki
 ```
 
 The same goes for the other images: `tinypki-frontend`, `tinypki-portal-dmz`, `tinypki-gateway-dmz`, `tinypki-ca`, `tinypki-gateway`, `tinypki-caddy-portal`,
 `tinypki-caddy-http`, `tinypki-caddy-admin` and `tinypki-wildcard`. What an image consists of (SBOM), and how it was built, is stored with it:
 
 ```
-docker buildx imagetools inspect ghcr.io/tinypki/tinypki:5.4.0 --format '{{json .SBOM}}'
-docker buildx imagetools inspect ghcr.io/tinypki/tinypki:5.4.0 --format '{{json .Provenance}}'
+docker buildx imagetools inspect ghcr.io/tinypki/tinypki:5.4.1 --format '{{json .SBOM}}'
+docker buildx imagetools inspect ghcr.io/tinypki/tinypki:5.4.1 --format '{{json .Provenance}}'
 ```
 
-Without `TINYPKI_VERSION` in `.env`, the images are the newest ones of version 5 (`5`). Set it to a version (e.g. `5.4.0`), and
+Without `TINYPKI_VERSION` in `.env`, the images are the newest ones of version 5 (`5`). Set it to a version (e.g. `5.4.1`), and
 change it when you have checked the new one, see [Updating](#updating). The image of PostgreSQL is pinned by
 its digest in the compose file.
 
@@ -993,8 +993,8 @@ the names of services and networks, may change with every version.
 The scripts for this aren't needed to run TinyPKI, so they are downloaded separately, into the directory with `compose.yml`. Take them from
 the same version:
 ```
-curl --create-dirs -o postgres/backup.sh https://raw.githubusercontent.com/tinypki/tinypki/v5.4.0/postgres/backup.sh
-curl --create-dirs -o postgres/restore.sh https://raw.githubusercontent.com/tinypki/tinypki/v5.4.0/postgres/restore.sh
+curl --create-dirs -o postgres/backup.sh https://raw.githubusercontent.com/tinypki/tinypki/v5.4.1/postgres/backup.sh
+curl --create-dirs -o postgres/restore.sh https://raw.githubusercontent.com/tinypki/tinypki/v5.4.1/postgres/restore.sh
 ```
 
 Then
