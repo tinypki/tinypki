@@ -32,4 +32,9 @@ def is_cross_site(request: Request) -> bool:
 
     # the portal and the panel are different sites for each other
     own = TINYPKI_PUBLIC_URL if sending_proxy(request) is Proxy.EXTRANET else TINYPKI_ADMIN_URL
-    return origin != own and urlsplit(origin).netloc != request.headers.get("host")
+
+    if not own:
+        # no address is configured, so there is only what the client says it asked for
+        return urlsplit(origin).netloc != request.headers.get("host")
+
+    return origin != own

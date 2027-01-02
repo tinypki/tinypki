@@ -363,6 +363,7 @@ for right, tables in (("SELECT", READS), ("INSERT", ADDS)):
                  "    c.endheaders()\n"
                  "    r = c.getresponse()\n"
                  "    print(r.status, json.loads(r.read())['error']['code'] if r.status != 200 else 'OK')\n")
+        panel = f"{ADMIN_HOST}:{ADMIN_PORT}"
         cases = [
             # a Host header that makes the URL look like a public one
             ("x/public/", {}, "401 PROXY_AUTH_INVALID"),
@@ -370,8 +371,11 @@ for right, tables in (("SELECT", READS), ("INSERT", ADDS)):
             (HOST, {"X-TinyPKI-Proxy": f"wrong {der}"}, "401 PROXY_AUTH_INVALID"),
             # a certificate from anywhere but the proxy's own header
             (HOST, {"X-Proxy-Auth": token, "X-Client-Cert": der}, "401 PROXY_AUTH_INVALID"),
-            (HOST, {"X-TinyPKI-Proxy": token, "X-Client-Cert": der}, "401 AUTH_NO_CLIENT_CERT"),
-            (HOST, {"X-TinyPKI-Proxy": f"{token} {der}"}, "200 OK"),
+            (panel, {"X-TinyPKI-Proxy": token, "X-Client-Cert": der}, "401 AUTH_NO_CLIENT_CERT"),
+            (panel, {"X-TinyPKI-Proxy": f"{token} {der}"}, "200 OK"),
+            # with the panel's token, only at the panel's address: its reverse proxy compares the hostname alone
+            *((host, {"X-TinyPKI-Proxy": f"{token} {der}"}, "421 INVALID_REQUEST")
+              for host in (ADMIN_HOST, f"{ADMIN_HOST}:{ADMIN_PORT + 1}", f"{panel}/public/", f"{ADMIN_HOST}:evil.test", "evil.test")),
             # somebody who took over portal-dmz, and sends an administrator's certificate, which is public
             (HOST, {"X-TinyPKI-Proxy": f"{extranet_token} {der}"}, "403 NOT_ON_EXTRANET"),
             # the tokens of the reverse proxies in front of it are good for nothing here

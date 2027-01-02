@@ -17,14 +17,14 @@ import base64
 import enum
 import hmac
 from typing import Optional
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509 import load_pem_x509_certificate
 from fastapi import Request
 
 from .exc import TinyPKIError, TinyPKIErrorReason
-from ..config import PORTAL_DMZ_AUTH_TOKEN, PROXY_AUTH_TOKEN
+from ..config import PORTAL_DMZ_AUTH_TOKEN, PROXY_AUTH_TOKEN, TINYPKI_ADMIN_URL
 
 PROXY_HEADER = "x-tinypki-proxy"
 
@@ -48,6 +48,36 @@ def _split(request: Request) -> tuple[Optional[Proxy], str]:
 def sending_proxy(request: Request) -> Optional[Proxy]:
     """The reverse proxy that the request came through, if any."""
     return _split(request)[0]
+
+
+def _panel_hosts() -> set[str]:
+    """What the Host header of a request to the panel can be: as in its address, and with the port that browsers leave out."""
+    address = urlsplit(TINYPKI_ADMIN_URL or "")
+    host = address.netloc.lower()
+
+    if not host:
+        return set()
+
+    default = {"https": 443, "http": 80}.get(address.scheme)
+    return {host, f"{host}:{default}"} if address.port is None and default else {host}
+
+
+_PANEL_HOSTS = _panel_hosts()
+
+
+def check_host(request: Request) -> None:
+    """
+    The panel's reverse proxy passes on the Host header of the client. It compares only the hostname in it, and lets through whatever
+    follows the ":", so the whole of it is checked here: the panel has one address, and no other one. portal-dmz makes its requests
+    anew, with a Host of its own.
+    """
+    if sending_proxy(request) is not Proxy.PANEL or not _PANEL_HOSTS:
+        return
+
+    hosts = request.headers.getlist("host")
+
+    if len(hosts) != 1 or hosts[0].lower() not in _PANEL_HOSTS:
+        raise TinyPKIError(421, TinyPKIErrorReason.INVALID_REQUEST, "The request is for another hostname.")
 
 
 def forwarded_client_cert(request: Request) -> Optional[bytes]:
