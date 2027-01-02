@@ -84,6 +84,9 @@ def setup_logging(json_logs: bool = False, log_level: str = "INFO"):
         logging.getLogger(_log).handlers.clear()
         logging.getLogger(_log).propagate = True
 
+    # It logs the address of every request that it makes, and a webhook's address may contain a secret
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
     # Uvicorn logs are re-emitted with more context. We effectively silence them here
     logging.getLogger("uvicorn.access").handlers.clear()
     logging.getLogger("uvicorn.access").propagate = False
