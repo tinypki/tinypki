@@ -11,8 +11,8 @@ nor getting a broader understanding of the TinyPKI ecosystem.
 
 1. Launch TinyPKI, in a new directory:
    ```
-   curl -O https://raw.githubusercontent.com/tinypki/tinypki/v5.4.2/compose.yml
-   echo "TINYPKI_VERSION=5.4.2" > .env
+   curl -O https://raw.githubusercontent.com/tinypki/tinypki/v5.4.3/compose.yml
+   echo "TINYPKI_VERSION=5.4.3" > .env
    echo "TINYPKI_HOSTNAME=tinypki.localhost" >> .env
    echo "TINYPKI_CA_NAME=Example Ltd" >> .env
    docker compose up -d
