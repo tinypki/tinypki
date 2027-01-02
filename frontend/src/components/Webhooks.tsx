@@ -76,7 +76,7 @@ function WebhookForm({provisioner, webhook, isAcme, onSaved}: {
                 <Input disabled={!!webhook} autoComplete="off"/>
             </Form.Item>
             <Form.Item name="url" label="URL" rules={[{required: true, whitespace: true}, {pattern: /^\s*https:\/\//, message: "Has to start with https://."}]}
-                       extra="May contain template expressions, e.g. {{ .Token.sub }}.">
+                       extra="May contain template expressions, e.g. ?sub={{ .Token.sub | urlquery }}. Without urlquery, a name with /, ? or # in it would change the address that is called.">
                 <Input autoComplete="off" placeholder="https://"/>
             </Form.Item>
             <Form.Item name="kind" label="Kind" rules={[{required: true}]}>

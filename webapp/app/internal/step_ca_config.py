@@ -474,7 +474,7 @@ WebhookAuth = Annotated[BearerAuth | BasicAuth | NoAuth, Field(discriminator="ty
 
 
 def _webhook_url(value: str) -> str:
-    # the path may contain template expressions
+    # the path and the query may contain template expressions
     parsed = urlsplit(value)
 
     if parsed.scheme != "https" or not parsed.netloc:
@@ -488,8 +488,9 @@ def _webhook_url(value: str) -> str:
 
 class WebhookSettings(BaseModel):
     url: Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(_webhook_url)] = Field(
-        examples=["https://hooks.example.com/step-ca/{{ .Token.sub }}"],
-        description="May be a template, e.g. https://example.com/{{ .Token.sub }}")
+        examples=["https://hooks.example.com/step-ca?sub={{ .Token.sub | urlquery }}"],
+        description="May be a template, e.g. https://example.com/?sub={{ .Token.sub | urlquery }}. Step CA inserts values as they "
+                    "are, so without `urlquery` a name with `/`, `?` or `#` in it would change the address that is called")
     kind: Literal["ENRICHING", "AUTHORIZING"] = Field(
         examples=["AUTHORIZING"],
         description="ENRICHING: may refuse and adds data for the template; AUTHORIZING: decides about the final certificate")
@@ -499,7 +500,7 @@ class WebhookSettings(BaseModel):
 
 class WebhookOut(BaseModel):
     name: str = Field(examples=["inventory"])
-    url: str = Field(examples=["https://hooks.example.com/step-ca/{{ .Token.sub }}"])
+    url: str = Field(examples=["https://hooks.example.com/step-ca?sub={{ .Token.sub | urlquery }}"])
     # kinds for other provisioner types may already be there
     kind: str = Field(examples=["AUTHORIZING"])
     cert_type: str = Field(examples=["X509"])
