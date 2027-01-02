@@ -20,10 +20,12 @@
 	key_type p384
 	# not on a port, which a service published in the panel could lead to
 	admin unix//run/caddy/admin.sock
-	# otherwise this proxy's token would be in the log whenever a client interrupts a request
+	# Whenever a service or gateway-dmz doesn't answer, or a client interrupts a request, Caddy writes the request here, and not to the
+	# log of the service, which leaves these out (webapp: internal/service.caddy.j2). Headers have this proxy's token too
 	log {
 		format filter {
-			request>headers>X-Tinypki-Proxy delete
+			request>headers delete
+			request>uri regexp "[?].*" ""
 		}
 	}
 	servers {
