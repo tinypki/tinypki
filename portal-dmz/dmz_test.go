@@ -10,6 +10,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/pem"
 	"io"
@@ -300,6 +301,39 @@ func TestCSR(t *testing.T) {
 	value := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
 	if _, err := checkCSR(value); err == nil || !strings.Contains(err.Error(), "text") {
 		t.Errorf("a name that isn't text: %v", err)
+	}
+}
+
+func TestCSRExtensions(t *testing.T) {
+	key, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	for _, c := range []struct {
+		name    string
+		id      asn1.ObjectIdentifier
+		value   string
+		allowed bool
+	}{
+		{"subject key identifier", asn1.ObjectIdentifier{2, 5, 29, 14}, "\x04\x01a", true},
+		{"extended key usage: clientAuth", asn1.ObjectIdentifier{2, 5, 29, 37}, "\x30\x0a\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x02", true},
+		{"key usage: digitalSignature", asn1.ObjectIdentifier{2, 5, 29, 15}, "\x03\x02\x07\x80", true},
+		{"key usage: digitalSignature, keyEncipherment", asn1.ObjectIdentifier{2, 5, 29, 15}, "\x03\x02\x05\xa0", true},
+		{"key usage: digitalSignature, keyCertSign", asn1.ObjectIdentifier{2, 5, 29, 15}, "\x03\x02\x02\x84", false},
+		{"key usage: cRLSign", asn1.ObjectIdentifier{2, 5, 29, 15}, "\x03\x02\x01\x02", false},
+		{"key usage: unreadable", asn1.ObjectIdentifier{2, 5, 29, 15}, "\x04\x01a", false},
+		{"key usage: something after it", asn1.ObjectIdentifier{2, 5, 29, 15}, "\x03\x02\x07\x80\x05\x00", false},
+		{"basic constraints: CA:FALSE", asn1.ObjectIdentifier{2, 5, 29, 19}, "\x30\x00", true},
+		{"basic constraints: CA:TRUE", asn1.ObjectIdentifier{2, 5, 29, 19}, "\x30\x03\x01\x01\xff", false},
+		{"name constraints", asn1.ObjectIdentifier{2, 5, 29, 30}, "\x30\x00", false},
+		{"Step CA's provisioner", asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 37476, 9000, 64, 1}, "\x30\x00", false},
+	} {
+		der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "a"},
+			EmailAddresses: []string{"a@example.com"}, ExtraExtensions: []pkix.Extension{{Id: c.id, Value: []byte(c.value)}}}, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = checkCSR(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})))
+		if c.allowed && err != nil || !c.allowed && (err == nil || !strings.Contains(err.Error(), "extension")) {
+			t.Errorf("%s: %v", c.name, err)
+		}
 	}
 }
 

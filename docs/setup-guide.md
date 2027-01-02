@@ -114,6 +114,8 @@ Internet ─┬─ caddy-portal ─┬─ portal-dmz ─ webapp ─ Step CA, dat
 * It doesn't forward requests. It checks every parameter, including the certificate signing request and its signature, and
   makes a new request of them. Other headers, cookies and fields are left out. Answers of `webapp` are checked too, for
   example where they send the browser.
+* It refuses a certificate signing request that asks to be a CA, or for any extension other than the Subject Alternative Names, the key
+  usage, the extended key usage and the subject key identifier.
 * It has no connection to Step CA and the database, and never gets anybody's client certificate.
 
 **`gateway-dmz`** decides about every request to a [published service](services.md):
