@@ -17,14 +17,26 @@
 	}
 }
 
+(certificate_required) {
+	client_auth {
+		mode require_and_verify
+		trust_pool file {
+			pem_file /run/tinypki/admin/roots.pem /run/tinypki/admin/intermediates.pem
+		}
+	}
+}
+
+# Every other hostname, and connections without one: as at the services' port, nobody gets a word without a certificate
+https:// {
+	tls {
+		import certificate_required
+	}
+	abort
+}
+
 https://{$TINYPKI_ADMIN_HOSTNAME} {
 	tls /run/tinypki/admin/server.pem /run/tinypki/admin/server.pem {
-		client_auth {
-			mode require_and_verify
-			trust_pool file {
-				pem_file /run/tinypki/admin/roots.pem /run/tinypki/admin/intermediates.pem
-			}
-		}
+		import certificate_required
 	}
 	# only with a certificate of this CA (above); whose certificates get in is up to the webapp
 	@backend path /api/* /public/docs /public/docs/* /public/healthz /openapi.json
