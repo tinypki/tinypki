@@ -1018,7 +1018,9 @@ asyncio.run(main())
         init = browser.redeem("POST", "init", redeem_code=inv["redeem_code"])
         check(init["token"] is None and init["requirements"] is None, f"the code alone isn't enough: {init}")
         check([s["type"] for s in init["steps"]] == ["SIGN_IN", "EMAIL", "PHONE"], f"{init}")
-        check("eve" not in json.dumps(init) and "456" not in json.dumps(init), f"addresses must not be shown: {init}")
+        # without the steps' ids, which are random and can have the same digits
+        shown = json.dumps({**init, "steps": [{k: v for k, v in s.items() if k != "id"} for s in init["steps"]]})
+        check("eve" not in shown and "456" not in shown, f"addresses must not be shown: {init}")
         check(code_of(browser.redeem("POST", "start", 403)) == "STEPS_MISSING", "nothing done yet")
         browser.redeem("POST", "send-code", 404, step=init["steps"][2]["id"])  # signing in comes first
         session = browser.sign_in(gh_user(5, "mallory"))
