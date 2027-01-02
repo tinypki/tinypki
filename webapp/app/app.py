@@ -22,7 +22,7 @@ from .internal.cross_site import is_cross_site
 from .internal.expiry_webhooks import keep_reporting_expiring
 from .internal.gateway_config import keep_services_published
 from .internal.portal import admission, needs_admission
-from .internal.proxy import client_address, forwarded_client_cert
+from .internal.proxy import check_host, client_address, forwarded_client_cert
 from .internal.server_cert import keep_server_certs, own_certificates, try_ensure_server_cert
 from .internal.audit import audit, audit_hourly, keep_audit_short
 from .internal.records import keep_records_short
@@ -116,6 +116,7 @@ async def check_client_cert(request: Request, call_next):
 
     try:
         check_proxy(request)
+        check_host(request)
     except TinyPKIError as e:
         app_logger.warning("Request refused", reason=e.reason.name, path=request.scope["path"], client=client_address(request))
         return e.to_response()

@@ -77,6 +77,8 @@ These are the promises. If you find a way around one of them, please [report it]
 * A client can't tell `gateway-dmz` or `webapp` which certificate it has. Only a reverse proxy's token makes them believe the header
   `X-TinyPKI-Proxy`, and the reverse proxy replaces that header.
 * `portal-dmz` lets nothing through that isn't in `endpoints.go`, and passes no request on as it came.
+* With the panel's token, `webapp` answers only if `Host` is exactly the panel's address
+  ([`internal/proxy.py`](../webapp/app/internal/proxy.py)).
 * With the token of `portal-dmz`, `webapp` answers only what the portal needs, even if an administrator's certificate comes with the request.
 * Neither the three reverse proxies nor the two programs behind them have the key of the CA or the panel's token (`caddy-admin` has the token). Only `gateway-dmz` can
   connect to the database, where it can read no secrets, and can only add audit events. None of them runs as root or has capabilities, and
