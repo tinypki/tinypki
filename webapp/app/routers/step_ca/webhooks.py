@@ -25,7 +25,7 @@ class WebhookUpdate(WebhookSettings):
     auth: Optional[WebhookAuth] = Field(default=None, description="null keeps the current credentials")
 
 
-_WEBHOOK = {"url": "https://hooks.example.com/step-ca/{{ .Token.sub }}", "kind": "AUTHORIZING", "cert_type": "X509",
+_WEBHOOK = {"url": "https://hooks.example.com/step-ca?sub={{ .Token.sub | urlquery }}", "kind": "AUTHORIZING", "cert_type": "X509",
             "disable_tls_client_auth": False}
 _WEBHOOK_AUTH = {"type": "basic", "username": "step-ca", "password": "the-password-your-service-expects"}
 _WEBHOOK_CREATE_EXAMPLES = examples(
