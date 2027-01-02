@@ -6,6 +6,8 @@ import (
 	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"net/netip"
@@ -60,6 +62,22 @@ func checkName(value string) (string, error) {
 
 const maxCSRSize = 32 << 10
 
+// Whether a CSR may ask for the extension. The certificate templates of TinyPKI and Step CA take none of them from the CSR, but one
+// that an administrator wrote could, and whoever redeems an invitation must not get a CA that way.
+func allowedExtension(extension pkix.Extension) bool {
+	switch extension.Id.String() {
+	case "2.5.29.14", "2.5.29.17", "2.5.29.37": // subject key identifier, Subject Alternative Names, extended key usage
+		return true
+	case "2.5.29.15": // key usage, except for signing certificates (bit 5) and CRLs (bit 6)
+		var usage asn1.BitString
+		rest, err := asn1.Unmarshal(extension.Value, &usage)
+		return err == nil && len(rest) == 0 && usage.At(5) == 0 && usage.At(6) == 0
+	case "2.5.29.19": // basic constraints, only an empty sequence: not a CA
+		return string(extension.Value) == "\x30\x00"
+	}
+	return false
+}
+
 // A PKCS#10 request with a key and a signature that TinyPKI can use, encoded anew. Whether its names and its algorithm are
 // the ones that belong to the invitation is checked by the webapp.
 func checkCSR(value string) (string, error) {
@@ -80,6 +98,12 @@ func checkCSR(value string) (string, error) {
 	for _, attribute := range csr.Subject.Names {
 		if _, isText := attribute.Value.(string); !isText {
 			return "", errors.New("The CSR's subject isn't encoded as text.")
+		}
+	}
+
+	for _, extension := range csr.Extensions {
+		if !allowedExtension(extension) {
+			return "", errors.New("The CSR asks for an extension that isn't allowed.")
 		}
 	}
 
